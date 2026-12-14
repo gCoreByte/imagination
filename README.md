@@ -1,5 +1,9 @@
 # imagination
 
+Disclaimer: This software is almost fully vibe-coded and should not be opened to the Internet. It is intended to be used locally.
+
+---
+
 Sketch roughly what you're imagining in the browser, and let an AI agent read it, change it and comment on it over MCP. Every saved change is a version you can compare with any other. It works with any MCP client, such as Claude Code or Codex. With the redline code review tool, you can also attach sketches to a review, draw what you mean from a review comment, and have Claude build a sketch in a repository.
 
 imagination runs only on your machine. It listens on `127.0.0.1` only, every API call needs a token, and the page loads nothing from the internet.
