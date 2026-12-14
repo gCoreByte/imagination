@@ -1,0 +1,175 @@
+#!/usr/bin/env node
+'use strict';
+
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const readline = require('readline');
+const { spawn, execFileSync } = require('child_process');
+const { createApp, loadToken, DEFAULT_PORT } = require('../lib/server');
+const { home } = require('../lib/store');
+
+const ROOT = home();
+const PORT = Number(process.env.IMAGINATION_PORT) || DEFAULT_PORT;
+const BASE = `http://127.0.0.1:${PORT}`;
+const LABEL = 'ee.corebyte.imagination';
+const PLIST = path.join(os.homedir(), 'Library', 'LaunchAgents', `${LABEL}.plist`);
+
+function usage() {
+  console.log(`Usage: imagination <command>
+
+  serve                  Run the hub in the foreground on ${BASE}
+  start                  Start the hub in the background if it isn't running
+  open [sketch-id]       Open the hub or a sketch in your browser
+  mcp                    MCP server over stdio for Claude (starts the hub when needed)
+  claude-config          Print the commands that connect Claude Code
+  service install        Let launchd keep the hub running (--dry-run to print the plist)
+  service uninstall      Remove the launchd service`);
+}
+
+async function healthy() {
+  try {
+    const res = await fetch(`${BASE}/health`, { signal: AbortSignal.timeout(800) });
+    const body = await res.json();
+    return body.app === 'imagination';
+  } catch {
+    return false;
+  }
+}
+
+async function ensureHub() {
+  if (await healthy()) return;
+  fs.mkdirSync(ROOT, { recursive: true });
+  const log = fs.openSync(path.join(ROOT, 'hub.log'), 'a');
+  const child = spawn(process.execPath, [__filename, 'serve'], { detached: true, stdio: ['ignore', log, log], env: process.env });
+  child.unref();
+  for (let i = 0; i < 50; i++) {
+    await new Promise((r) => setTimeout(r, 100));
+    if (await healthy()) return;
+  }
+  throw new Error(`The hub didn't start. See ${path.join(ROOT, 'hub.log')}`);
+}
+
+function serve() {
+  const app = createApp({ root: ROOT, port: PORT });
+  app.server.on('error', (err) => {
+    console.error(err.code === 'EADDRINUSE' ? `Port ${PORT} is in use. Set IMAGINATION_PORT to use another one.` : err.message);
+    process.exit(1);
+  });
+  app.server.listen(PORT, '127.0.0.1', () => {
+    fs.writeFileSync(path.join(ROOT, 'hub.json'), `${JSON.stringify({ pid: process.pid, url: BASE, node: process.execPath, bin: __filename }, null, 2)}\n`, { mode: 0o600 });
+    console.log(`imagination is running at ${BASE}`);
+  });
+  const cleanup = () => {
+    try {
+      const current = JSON.parse(fs.readFileSync(path.join(ROOT, 'hub.json'), 'utf8'));
+      if (current.pid === process.pid) fs.unlinkSync(path.join(ROOT, 'hub.json'));
+    } catch {
+      // already gone
+    }
+    process.exit(0);
+  };
+  process.on('SIGINT', cleanup);
+  process.on('SIGTERM', cleanup);
+}
+
+async function mcpBridge() {
+  const token = loadToken(ROOT);
+  const out = (msg) => process.stdout.write(JSON.stringify(msg) + '\n');
+  const rl = readline.createInterface({ input: process.stdin });
+  let ready = null;
+  rl.on('line', async (line) => {
+    if (!line.trim()) return;
+    let msg;
+    try {
+      msg = JSON.parse(line);
+    } catch {
+      return out({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } });
+    }
+    try {
+      ready = ready || ensureHub();
+      await ready;
+      const res = await fetch(`${BASE}/mcp`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', Authorization: `Bearer ${token}` },
+        body: line,
+      });
+      const body = await res.text();
+      if (body.trim()) process.stdout.write(body.trim() + '\n');
+    } catch (err) {
+      ready = null;
+      if (msg && msg.id !== undefined) out({ jsonrpc: '2.0', id: msg.id, error: { code: -32603, message: `imagination hub unavailable: ${err.message}` } });
+    }
+  });
+  rl.on('close', () => process.exit(0));
+}
+
+function plist() {
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>${LABEL}</string>
+  <key>ProgramArguments</key>
+  <array><string>${process.execPath}</string><string>${__filename}</string><string>serve</string></array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardOutPath</key><string>${path.join(ROOT, 'hub.log')}</string>
+  <key>StandardErrorPath</key><string>${path.join(ROOT, 'hub.log')}</string>
+</dict>
+</plist>
+`;
+}
+
+async function main() {
+  const [command, ...args] = process.argv.slice(2);
+  switch (command) {
+    case undefined:
+    case 'serve':
+      serve();
+      break;
+    case 'start':
+      await ensureHub();
+      console.log(`imagination is running at ${BASE}`);
+      break;
+    case 'open':
+      await ensureHub();
+      execFileSync('open', [args[0] ? `${BASE}/s/${args[0]}` : BASE]);
+      break;
+    case 'mcp':
+      await mcpBridge();
+      break;
+    case 'claude-config':
+      console.log(`claude mcp add --scope user imagination -- ${process.execPath} ${__filename} mcp`);
+      console.log('\nOr over HTTP, with the hub already running:');
+      console.log(`claude mcp add --scope user --transport http imagination ${BASE}/mcp --header "Authorization: Bearer $(cat ${path.join(ROOT, 'token')})"`);
+      break;
+    case 'service':
+      if (args[0] === 'install') {
+        if (args.includes('--dry-run')) return process.stdout.write(plist());
+        fs.mkdirSync(path.dirname(PLIST), { recursive: true });
+        fs.writeFileSync(PLIST, plist());
+        execFileSync('launchctl', ['bootstrap', `gui/${process.getuid()}`, PLIST]);
+        console.log(`Installed ${PLIST}`);
+      } else if (args[0] === 'uninstall') {
+        try {
+          execFileSync('launchctl', ['bootout', `gui/${process.getuid()}`, PLIST]);
+        } catch {
+          // Not loaded.
+        }
+        fs.rmSync(PLIST, { force: true });
+        console.log('Removed the launchd service');
+      } else {
+        usage();
+      }
+      break;
+    default:
+      usage();
+      process.exitCode = command === 'help' || command === '--help' ? 0 : 1;
+  }
+}
+
+main().catch((err) => {
+  console.error(err.message);
+  process.exit(1);
+});

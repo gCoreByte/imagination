@@ -1,0 +1,1370 @@
+(function () {
+  'use strict';
+
+  const S = window.ImaginationShared;
+  const { api, events, h, timeAgo, toast } = window.Common;
+  const renderer = S.createRenderer(window.rough);
+  const sketchId = decodeURIComponent(location.pathname.split('/')[2]);
+  const base = `/api/sketches/${sketchId}`;
+  const clientId = Math.random().toString(36).slice(2);
+
+  const COLORS = ['#1e1e1e', '#e03131', '#1971c2', '#2f9e44', '#f08c00', '#868e96'];
+  const WIDTHS = [[1.5, 'Thin'], [2.5, 'Medium'], [4.5, 'Bold']];
+  const KIND_LABELS = { issue: 'Issue', suggestion: 'Suggestion', question: 'Question', nit: 'Nit' };
+  const isResolved = (c) => c.status === 'resolved';
+  const SHORTCUTS = { v: 'select', p: 'pen', r: 'rect', o: 'ellipse', a: 'arrow', l: 'line', t: 'text', e: 'eraser', c: 'comment', h: 'hand' };
+
+  const $ = (id) => document.getElementById(id);
+  const svg = $('canvas');
+  const svgB = $('canvas-b');
+  const stage = $('stage');
+  const layers = { content: $('layer-content'), overlay: $('layer-overlay'), pins: $('layer-pins'), contentB: $('layer-content-b') };
+
+  const state = {
+    meta: null,
+    elements: [],
+    dirty: false,
+    versions: [],
+    comments: [],
+    mode: 'edit',
+    viewVersion: null,
+    compare: null,
+    tool: 'pen',
+    color: COLORS[0],
+    width: 2.5,
+    fill: false,
+    selection: new Set(),
+    view: { x: -100, y: -100, zoom: 1 },
+    showResolved: false,
+    activeComment: null,
+  };
+  let gesture = null;
+  let spaceHeld = false;
+  let undoStack = [];
+  let redoStack = [];
+  let syncChain = Promise.resolve();
+  let refreshWanted = false;
+  let commentDraft = null;
+  let textEdit = null;
+  let lastVersionSeen = 0;
+
+  // ---------- server sync ----------
+
+  function queue(task) {
+    syncChain = syncChain.then(task).catch((err) => toast(err.message));
+    return syncChain;
+  }
+
+  function applyLocal(ops) {
+    const result = S.applyOps(state.elements, ops);
+    state.elements = result.elements;
+    for (const id of [...state.selection]) if (!state.elements.some((e) => e.id === id)) state.selection.delete(id);
+    state.dirty = true;
+    return result;
+  }
+
+  function commit(ops, inverse) {
+    if (!ops.length) return;
+    applyLocal(ops);
+    undoStack.push({ ops, inverse });
+    if (undoStack.length > 200) undoStack.shift();
+    redoStack = [];
+    send(ops);
+    renderChrome();
+    render();
+  }
+
+  function send(ops) {
+    queue(() => api('POST', `${base}/ops`, { ops, clientId }));
+  }
+
+  function undo() {
+    const entry = undoStack.pop();
+    if (!entry) return;
+    applyLocal(entry.inverse);
+    send(entry.inverse);
+    redoStack.push(entry);
+    renderChrome();
+    render();
+  }
+
+  function redo() {
+    const entry = redoStack.pop();
+    if (!entry) return;
+    applyLocal(entry.ops);
+    send(entry.ops);
+    undoStack.push(entry);
+    renderChrome();
+    render();
+  }
+
+  function refresh() {
+    if (gesture) {
+      refreshWanted = true;
+      return Promise.resolve();
+    }
+    return queue(async () => {
+      const data = await api('GET', base);
+      state.meta = data.meta;
+      state.elements = data.draft.elements;
+      state.dirty = data.draft.dirty;
+      state.versions = data.versions;
+      state.comments = data.comments;
+      for (const id of [...state.selection]) if (!state.elements.some((e) => e.id === id)) state.selection.delete(id);
+      announceNewVersions();
+      renderChrome();
+      render();
+      if (state.claude) renderClaude();
+    });
+  }
+
+  function announceNewVersions() {
+    const latest = state.versions[state.versions.length - 1];
+    if (latest && lastVersionSeen && latest.n > lastVersionSeen && latest.author === 'claude') {
+      toast(`Claude saved v${latest.n}: ${latest.message}`, [['Compare with previous', () => openCompare(Math.max(1, latest.n - 1), latest.n)]]);
+    }
+    lastVersionSeen = latest ? latest.n : 0;
+  }
+
+  // ---------- element ops helpers ----------
+
+  function inverseOf(op) {
+    const index = state.elements.findIndex((e) => e.id === op.id);
+    const el = state.elements[index];
+    if (op.op === 'delete') return { op: 'add', element: el, index };
+    if (op.op === 'move') return { op: 'move', id: op.id, dx: -op.dx, dy: -op.dy };
+    if (op.op === 'update') {
+      const set = {};
+      for (const key of Object.keys(op.set)) set[key] = el[key] === undefined ? null : el[key];
+      return { op: 'update', id: op.id, set };
+    }
+    if (op.op === 'reorder') return { op: 'reorder', id: op.id, to: index === 0 ? 'back' : 'front' };
+    return null;
+  }
+
+  function change(ops) {
+    const inverse = ops.map(inverseOf).filter(Boolean).reverse();
+    commit(ops, inverse);
+  }
+
+  function addElement(input) {
+    const el = S.normalizeElement(input);
+    commit([{ op: 'add', element: el }], [{ op: 'delete', id: el.id }]);
+    return el;
+  }
+
+  function selectedElements() {
+    return state.elements.filter((e) => state.selection.has(e.id));
+  }
+
+  // ---------- viewport ----------
+
+  function size(el) {
+    const r = el.getBoundingClientRect();
+    return { w: Math.max(r.width, 1), h: Math.max(r.height, 1), left: r.left, top: r.top };
+  }
+
+  function applyView() {
+    const { x, y, zoom } = state.view;
+    for (const target of [svg, svgB]) {
+      const s = size(target);
+      target.setAttribute('viewBox', `${x} ${y} ${s.w / zoom} ${s.h / zoom}`);
+    }
+    const grid = 24 * zoom;
+    for (const pane of [$('pane-a'), $('pane-b')]) {
+      pane.style.backgroundSize = `${grid}px ${grid}px`;
+      pane.style.backgroundPosition = `${-x * zoom}px ${-y * zoom}px`;
+    }
+    $('zoom-label').textContent = `${Math.round(zoom * 100)}%`;
+    positionTextEditor();
+  }
+
+  function toWorld(evt, target) {
+    const s = size(target || svg);
+    return [state.view.x + (evt.clientX - s.left) / state.view.zoom, state.view.y + (evt.clientY - s.top) / state.view.zoom];
+  }
+
+  function toScreen(x, y) {
+    const s = size(svg);
+    const st = stage.getBoundingClientRect();
+    return [s.left - st.left + (x - state.view.x) * state.view.zoom, s.top - st.top + (y - state.view.y) * state.view.zoom];
+  }
+
+  function zoomAt(factor, clientX, clientY) {
+    const s = size(svg);
+    const zoom = Math.min(5, Math.max(0.15, state.view.zoom * factor));
+    const wx = state.view.x + (clientX - s.left) / state.view.zoom;
+    const wy = state.view.y + (clientY - s.top) / state.view.zoom;
+    state.view = { zoom, x: wx - (clientX - s.left) / zoom, y: wy - (clientY - s.top) / zoom };
+    applyView();
+  }
+
+  function fit(elements) {
+    const list = elements || displayedElements();
+    const box = S.unionBBox(list.map(S.bbox));
+    const s = size(svg);
+    if (!box) {
+      state.view = { x: -s.w / 2, y: -s.h / 2, zoom: 1 };
+    } else {
+      const zoom = Math.min(2, Math.max(0.15, Math.min((s.w - 120) / Math.max(box.w, 1), (s.h - 120) / Math.max(box.h, 1))));
+      state.view = { zoom, x: box.x + box.w / 2 - s.w / zoom / 2, y: box.y + box.h / 2 - s.h / zoom / 2 };
+    }
+    applyView();
+  }
+
+  // ---------- rendering ----------
+
+  function versionElements(n) {
+    return (state.versionCache && state.versionCache[n]) || [];
+  }
+
+  function displayedElements() {
+    if (state.mode === 'view') return versionElements(state.viewVersion);
+    if (state.mode === 'compare') return compareSides().after;
+    return gesturePreview(state.elements);
+  }
+
+  function gesturePreview(elements) {
+    if (!gesture) return elements;
+    if (gesture.kind === 'move' && (gesture.dx || gesture.dy)) {
+      return elements.map((e) => (state.selection.has(e.id) ? S.translate(e, gesture.dx, gesture.dy) : e));
+    }
+    if (gesture.kind === 'resize' && gesture.preview) {
+      return elements.map((e) => (e.id === gesture.id ? gesture.preview : e));
+    }
+    if (gesture.kind === 'erase') return elements.filter((e) => !gesture.hits.has(e.id));
+    return elements;
+  }
+
+  function compareSides() {
+    const c = state.compare;
+    const side = (ref) => (ref === 'current' ? state.elements : versionElements(ref));
+    return { before: side(c.from), after: side(c.to) };
+  }
+
+  function render() {
+    applyView();
+    layers.overlay.innerHTML = '';
+    layers.pins.innerHTML = '';
+    layers.contentB.innerHTML = '';
+    if (state.mode === 'compare') return renderCompare();
+    const elements = displayedElements();
+    layers.content.innerHTML = renderer.scene(elements);
+    if (state.mode === 'edit') {
+      renderOverlay(elements);
+      const comments = S.placeComments(state.comments, elements).filter((c) => state.showResolved || !isResolved(c));
+      layers.pins.innerHTML = comments.map((c) => renderer.commentPin(c, c.n, isResolved(c))).join('');
+      if (state.activeComment) {
+        const pin = layers.pins.querySelector(`[data-comment="${CSS.escape(state.activeComment)}"]`);
+        if (pin) pin.classList.add('active');
+      }
+    }
+    renderSelectionPanel();
+  }
+
+  function renderCompare() {
+    const { before, after } = compareSides();
+    const diff = S.diffElements(before, after);
+    if (state.compare.layout === 'overlay') {
+      layers.content.innerHTML = renderer.scene(after, { removed: diff.removed, ghosts: S.movedGhosts(diff), styleFor: S.diffStyle(diff) });
+    } else {
+      const removedIds = new Set(diff.removed.map((e) => e.id));
+      const changedIds = new Set(diff.changed.map((c) => c.id));
+      layers.content.innerHTML = renderer.scene(before, {
+        styleFor: (el) => (removedIds.has(el.id) ? { color: '#dc2626' } : changedIds.has(el.id) ? { color: '#ea580c' } : { opacity: 0.45 }),
+      });
+      layers.contentB.innerHTML = renderer.scene(after, { styleFor: S.diffStyle(diff) });
+    }
+    const summary = $('compare-summary');
+    if (summary) summary.textContent = `${diff.added.length} added · ${diff.changed.length} changed · ${diff.removed.length} removed`;
+    renderSelectionPanel();
+  }
+
+  function rectSvg(b, cls) {
+    return `<rect class="${cls}" x="${b.x}" y="${b.y}" width="${Math.max(b.w, 1)}" height="${Math.max(b.h, 1)}"/>`;
+  }
+
+  function renderOverlay(elements) {
+    const parts = [];
+    const pad = 5 / state.view.zoom;
+    for (const el of elements) {
+      if (!state.selection.has(el.id)) continue;
+      const b = S.bbox(el);
+      parts.push(rectSvg({ x: b.x - pad, y: b.y - pad, w: b.w + pad * 2, h: b.h + pad * 2 }, 'sel-box'));
+    }
+    const single = state.selection.size === 1 && elements.find((e) => state.selection.has(e.id));
+    if (single && (single.type === 'rect' || single.type === 'ellipse')) {
+      const r = 6 / state.view.zoom;
+      parts.push(`<rect class="sel-handle" x="${single.x + single.w - r}" y="${single.y + single.h - r}" width="${r * 2}" height="${r * 2}"/>`);
+    }
+    if (gesture && gesture.draft) parts.push(renderer.element(gesture.draft, { opacity: 0.85 }));
+    if (gesture && gesture.kind === 'marquee') parts.push(rectSvg(normRect(gesture.start, gesture.end), 'marquee'));
+    if (gesture && gesture.kind === 'erase') {
+      for (const id of gesture.hits) {
+        const el = state.elements.find((e) => e.id === id);
+        if (el) parts.push(renderer.element(el, { color: '#e03131', opacity: 0.25 }));
+      }
+    }
+    layers.overlay.innerHTML = parts.join('');
+  }
+
+  function normRect(a, b) {
+    return { x: Math.min(a[0], b[0]), y: Math.min(a[1], b[1]), w: Math.abs(a[0] - b[0]), h: Math.abs(a[1] - b[1]) };
+  }
+
+  // ---------- chrome: status, tools, sidebar ----------
+
+  function renderChrome() {
+    if (document.activeElement !== $('title')) $('title').value = state.meta.title;
+    document.title = `${state.meta.title} · imagination`;
+    const head = state.meta.head;
+    $('status').textContent = head ? `v${head}${state.dirty ? ' · unsaved changes' : ' · saved'}` : (state.elements.length ? 'Not saved yet' : 'Empty');
+    $('status').classList.toggle('dirty', state.dirty);
+    $('save-button').disabled = !(state.dirty || (!head && state.elements.length));
+    const open = state.comments.filter((c) => !isResolved(c)).length;
+    const source = state.meta.source;
+    $('source').hidden = !source;
+    if (source) {
+      const where = source.file ? `${source.file}${source.line ? `:${source.line}` : ''}` : source.branch ? `on ${source.branch}` : '';
+      $('source').textContent = `From redline: ${source.repo || 'a review'}${where ? ` · ${where}` : ''}`;
+      $('source').title = source.commentId ? `Drawn for review comment #${source.commentId} in ${source.root || source.repo}` : `Attached to the code review of ${source.root || source.repo}`;
+    }
+    $('comment-count').textContent = open || '';
+    $('version-count').textContent = head || '';
+    renderComments();
+    renderVersions();
+    renderModeBar();
+  }
+
+  function renderTools() {
+    for (const btn of document.querySelectorAll('[data-tool]')) btn.classList.toggle('active', btn.dataset.tool === state.tool);
+    for (const btn of document.querySelectorAll('[data-color]')) btn.classList.toggle('active', btn.dataset.color === state.color);
+    for (const btn of document.querySelectorAll('[data-width]')) btn.classList.toggle('active', Number(btn.dataset.width) === state.width);
+    $('fill-toggle').classList.toggle('active', state.fill);
+    svg.dataset.tool = spaceHeld ? 'hand' : state.tool;
+  }
+
+  function setTool(tool) {
+    if (state.mode !== 'edit' && tool !== 'hand') return;
+    state.tool = tool;
+    if (tool !== 'select') state.selection.clear();
+    closeComment();
+    renderTools();
+    render();
+  }
+
+  function buildToolbar() {
+    for (const btn of document.querySelectorAll('[data-tool]')) btn.addEventListener('click', () => setTool(btn.dataset.tool));
+    $('colors').append(...COLORS.map((color) => {
+      const btn = h('button', { 'data-color': color, title: color, class: 'swatch' });
+      btn.style.setProperty('--swatch', color);
+      btn.addEventListener('click', () => {
+        state.color = color;
+        restyleSelection({ color, fill: undefined });
+        renderTools();
+      });
+      return btn;
+    }));
+    $('widths').prepend(...WIDTHS.map(([w, label]) => {
+      const btn = h('button', { 'data-width': w, title: `${label} stroke` }, h('i', { class: 'stroke-sample' }), h('span', { text: label }));
+      btn.querySelector('i').style.height = `${w}px`;
+      btn.addEventListener('click', () => {
+        state.width = w;
+        restyleSelection({ strokeWidth: w });
+        renderTools();
+      });
+      return btn;
+    }));
+    $('fill-toggle').addEventListener('click', () => {
+      state.fill = !state.fill;
+      restyleSelection({ fill: undefined });
+      renderTools();
+    });
+    $('undo').addEventListener('click', undo);
+    $('redo').addEventListener('click', redo);
+    $('zoom-fit').addEventListener('click', () => fit());
+  }
+
+  function restyleSelection(changes) {
+    if (state.mode !== 'edit' || !state.selection.size) return;
+    const ops = [];
+    for (const el of selectedElements()) {
+      const set = {};
+      if (changes.color) set.color = changes.color;
+      if (changes.strokeWidth && el.type !== 'text') set.strokeWidth = changes.strokeWidth;
+      if ('fill' in changes && (el.type === 'rect' || el.type === 'ellipse')) set.fill = state.fill ? (changes.color || el.color) : null;
+      if (Object.keys(set).length) ops.push({ op: 'update', id: el.id, set });
+    }
+    change(ops);
+  }
+
+  function renderSelectionPanel() {
+    const panel = $('selection-panel');
+    const els = state.mode === 'edit' ? selectedElements() : [];
+    if (!els.length) {
+      panel.hidden = true;
+      return;
+    }
+    if (panel.contains(document.activeElement) && panel.dataset.for === els.map((e) => e.id).join(',')) return;
+    panel.dataset.for = els.map((e) => e.id).join(',');
+    panel.hidden = false;
+    const children = [h('h3', { text: els.length === 1 ? `Selected ${els[0].type}` : `${els.length} selected` })];
+    if (els.length === 1) {
+      const el = els[0];
+      const label = h('input', { type: 'text', value: el.label || '', placeholder: 'e.g. login button', maxlength: 200 });
+      label.addEventListener('change', () => change([{ op: 'update', id: el.id, set: { label: label.value.trim() || null } }]));
+      children.push(h('label', { class: 'field' }, h('span', { text: 'Label' }), label));
+      if (['text', 'rect', 'ellipse'].includes(el.type)) {
+        const text = h('textarea', { rows: 2 });
+        text.value = el.text || '';
+        text.addEventListener('change', () => {
+          const value = text.value;
+          if (el.type === 'text' && !value.trim()) change([{ op: 'delete', id: el.id }]);
+          else change([{ op: 'update', id: el.id, set: { text: value || null } }]);
+        });
+        children.push(h('label', { class: 'field' }, h('span', { text: el.type === 'text' ? 'Text' : 'Caption' }), text));
+        const sizes = h('div', { class: 'row' }, h('span', { class: 'muted', text: 'Text size' }),
+          ...[[14, 'S'], [20, 'M'], [28, 'L'], [40, 'XL']].map(([fs, name]) => h('button', {
+            class: `small${el.fontSize === fs ? ' active' : ''}`, text: name,
+            onclick: () => change([{ op: 'update', id: el.id, set: { fontSize: fs } }]),
+          })));
+        children.push(sizes);
+      }
+    }
+    children.push(h('div', { class: 'row' },
+      h('button', { class: 'small', text: 'Bring to front', onclick: () => change(selectedElements().map((e) => ({ op: 'reorder', id: e.id, to: 'front' }))) }),
+      h('button', { class: 'small', text: 'Send to back', onclick: () => change(selectedElements().map((e) => ({ op: 'reorder', id: e.id, to: 'back' }))) }),
+      h('button', { class: 'small danger', text: 'Delete', onclick: deleteSelection })));
+    panel.replaceChildren(...children);
+  }
+
+  function deleteSelection() {
+    if (!state.selection.size) return;
+    change([...state.selection].map((id) => ({ op: 'delete', id })));
+    state.selection.clear();
+    render();
+  }
+
+  // ---------- comments ----------
+
+  function who(author) {
+    return author === 'claude' ? 'Claude' : 'You';
+  }
+
+  function commentApi(c, body) {
+    return api('PATCH', `${base}/comments/${c.id}`, body).then(refresh, (err) => toast(err.message));
+  }
+
+  function inlineForm(placeholder, initial, label, onSave) {
+    const area = h('textarea', { rows: 2, placeholder });
+    area.value = initial || '';
+    const form = h('form', { class: 'reply-form' }, area,
+      h('div', { class: 'row' },
+        h('button', { type: 'button', class: 'small', text: 'Cancel', onclick: (e) => { e.stopPropagation(); form.remove(); } }),
+        h('button', { type: 'submit', class: 'small primary', text: label })));
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const text = area.value.trim();
+      if (text) onSave(text);
+    });
+    area.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) form.requestSubmit();
+      if (e.key === 'Escape') form.remove();
+    });
+    setTimeout(() => area.focus(), 0);
+    return form;
+  }
+
+  function renderComments() {
+    const list = state.comments.filter((c) => state.showResolved || !isResolved(c) || c.changedSinceResolved).slice().sort((a, b) => a.n - b.n);
+    const items = list.map((c) => {
+      const resolved = isResolved(c);
+      const tags = [];
+      if (c.author === 'claude') tags.push(h('span', { class: 'tag by-agent', text: 'Claude' }), h('span', { class: `tag kind-${c.kind || 'issue'}`, text: KIND_LABELS[c.kind] || 'Issue' }));
+      if (c.reopenedAt) tags.push(h('span', { class: 'tag warn', title: `Reopened by ${who(c.reopenedBy)} after it was resolved`, text: 'Reopened' }));
+      if (c.outdated) tags.push(h('span', { class: 'tag warn', title: 'The element this comment was pinned to has been deleted', text: 'Outdated' }));
+      if (c.changedSinceResolved) tags.push(h('span', { class: 'tag warn', title: 'The element changed after this comment was resolved. Check that the fix is still there.', text: 'Changed since resolved' }));
+      if (resolved) tags.push(h('span', { class: 'tag ok', text: 'Resolved' }));
+      const card = h('article', { class: `comment${c.author === 'claude' ? ' from-agent' : ''}${resolved ? ' is-resolved' : ''}${state.activeComment === c.id ? ' active' : ''}`, 'data-id': c.id },
+        h('header', null,
+          h('span', { class: 'pin-num', text: c.n }),
+          ...tags,
+          h('span', { class: 'muted', title: c.createdAt, text: timeAgo(c.createdAt) })),
+        h('p', { class: 'c-body', text: c.body }),
+        ...(c.replies || []).map((r) => h('div', { class: `reply${r.author === 'claude' ? ' from-agent' : ''}` },
+          h('strong', { text: who(r.author) }), h('span', { class: 'muted', text: ` ${timeAgo(r.at)}` }), h('p', { text: r.body }))));
+      const slot = h('div', { class: 'form-slot' });
+      const showForm = (form) => {
+        slot.replaceChildren(form);
+      };
+      const actions = h('div', { class: 'comment-actions' },
+        h('button', { class: 'link', text: 'Reply', onclick: (e) => { e.stopPropagation(); showForm(inlineForm('Reply', '', 'Reply', (text) => commentApi(c, { reply: text }))); } }),
+        h('button', { class: 'link', text: 'Edit', onclick: (e) => { e.stopPropagation(); showForm(inlineForm('Comment', c.body, 'Save', (text) => commentApi(c, { body: text }))); } }),
+        h('button', { class: 'link', text: resolved ? 'Reopen' : 'Resolve', onclick: (e) => { e.stopPropagation(); commentApi(c, { status: resolved ? 'open' : 'resolved' }); } }),
+        h('button', { class: 'link danger', text: 'Delete', onclick: async (e) => { e.stopPropagation(); await api('DELETE', `${base}/comments/${c.id}`); refresh(); } }));
+      card.append(actions, slot);
+      card.addEventListener('click', (e) => {
+        if (e.target.closest('form')) return;
+        focusComment(c.id, true);
+      });
+      return card;
+    });
+    $('comment-list').replaceChildren(...(items.length ? items : [h('p', { class: 'empty', text: 'No open comments. Pick the Comment tool (C) and click the sketch to add one.' })]));
+  }
+
+  function focusComment(id, pan) {
+    state.activeComment = id;
+    const c = S.placeComments(state.comments, state.elements).find((x) => x.id === id);
+    if (c && pan && state.mode === 'edit') {
+      const s = size(svg);
+      const [sx, sy] = toScreen(c.x, c.y);
+      if (sx < 40 || sy < 40 || sx > s.w - 40 || sy > s.h - 40) {
+        state.view.x = c.x - s.w / state.view.zoom / 2;
+        state.view.y = c.y - s.h / state.view.zoom / 2;
+      }
+    }
+    selectTab('comments');
+    renderComments();
+    render();
+    const card = document.querySelector(`.comment[data-id="${CSS.escape(id)}"]`);
+    if (card) card.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }
+
+  function buildCommentPopover() {
+    $('comment-cancel').addEventListener('click', closeComment);
+    $('comment-popover').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const text = $('comment-text').value.trim();
+      if (!text || !commentDraft) return;
+      const draft = commentDraft;
+      closeComment();
+      const c = await api('POST', `${base}/comments`, { body: text, x: draft.x, y: draft.y, elementId: draft.elementId });
+      await refresh();
+      focusComment(c.id, false);
+    });
+    $('comment-text').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) $('comment-popover').requestSubmit();
+      if (e.key === 'Escape') closeComment();
+    });
+  }
+
+  function openComment(x, y) {
+    const hit = S.topHit(state.elements, x, y, 4 / state.view.zoom) || S.topContaining(state.elements, x, y);
+    commentDraft = { x: Math.round(x), y: Math.round(y), elementId: hit ? hit.id : undefined };
+    const pop = $('comment-popover');
+    const [sx, sy] = toScreen(x, y);
+    pop.hidden = false;
+    pop.style.left = `${Math.min(sx + 12, stage.clientWidth - pop.offsetWidth - 12)}px`;
+    pop.style.top = `${Math.min(sy + 12, stage.clientHeight - pop.offsetHeight - 12)}px`;
+    $('comment-text').value = '';
+    $('comment-text').focus();
+    layers.overlay.insertAdjacentHTML('beforeend', renderer.commentPin({ id: 'new', x, y }, '+', false));
+  }
+
+  function closeComment() {
+    commentDraft = null;
+    $('comment-popover').hidden = true;
+    const ghost = layers.overlay.querySelector('[data-comment="new"]');
+    if (ghost) ghost.remove();
+  }
+
+  // ---------- versions & modes ----------
+
+  async function loadVersion(n) {
+    state.versionCache = state.versionCache || {};
+    if (!state.versionCache[n]) state.versionCache[n] = (await api('GET', `${base}/versions/${n}`)).elements;
+    return state.versionCache[n];
+  }
+
+  function renderVersions() {
+    const rows = [];
+    if (state.dirty || !state.meta.head) {
+      rows.push(h('div', { class: `version current${state.mode === 'edit' ? ' active' : ''}` },
+        h('div', null, h('strong', { text: 'Current drawing' }), h('span', { class: 'muted', text: state.dirty ? ' · unsaved changes' : '' })),
+        state.meta.head ? h('div', { class: 'row' }, h('button', { class: 'small', text: `Compare with v${state.meta.head}`, onclick: () => openCompare(state.meta.head, 'current') })) : null));
+    }
+    for (const v of state.versions.slice().reverse()) {
+      const viewing = state.mode === 'view' && state.viewVersion === v.n;
+      rows.push(h('div', { class: `version${viewing ? ' active' : ''}` },
+        h('div', null,
+          h('strong', { text: `v${v.n}` }),
+          h('span', { class: `author ${v.author}`, text: v.author === 'claude' ? 'Claude' : 'You' }),
+          h('span', { class: 'muted', text: timeAgo(v.createdAt) })),
+        h('p', { text: v.message }),
+        h('div', { class: 'row' },
+          h('button', { class: 'small', text: 'View', onclick: () => openView(v.n) }),
+          v.n > 1 ? h('button', { class: 'small', text: `Compare with v${v.n - 1}`, onclick: () => openCompare(v.n - 1, v.n) }) : null,
+          v.n !== state.meta.head || state.dirty ? h('button', { class: 'small', text: 'Compare with current', onclick: () => openCompare(v.n, 'current') }) : null)));
+    }
+    $('version-list').replaceChildren(...(rows.length ? rows : [h('p', { class: 'empty', text: 'No versions yet. Click Save version to keep a snapshot you can compare against.' })]));
+  }
+
+  async function openView(n) {
+    await loadVersion(n);
+    state.mode = 'view';
+    state.viewVersion = n;
+    state.selection.clear();
+    closeComment();
+    renderChrome();
+    fit(versionElements(n));
+    render();
+  }
+
+  async function openCompare(from, to) {
+    if (from !== 'current') await loadVersion(from);
+    if (to !== 'current') await loadVersion(to);
+    state.mode = 'compare';
+    state.compare = { from, to, layout: (state.compare && state.compare.layout) || 'overlay' };
+    state.selection.clear();
+    closeComment();
+    selectTab('versions');
+    renderChrome();
+    applyLayout();
+    const sides = compareSides();
+    fit(sides.before.concat(sides.after));
+    render();
+  }
+
+  function backToEdit() {
+    state.mode = 'edit';
+    state.compare = null;
+    state.viewVersion = null;
+    renderChrome();
+    applyLayout();
+    render();
+  }
+
+  function applyLayout() {
+    const split = state.mode === 'compare' && state.compare.layout === 'side';
+    $('pane-b').hidden = !split;
+    $('label-a').hidden = !split;
+    $('canvases').classList.toggle('split', split);
+    if (split) {
+      $('label-a').textContent = refLabel(state.compare.from);
+      $('label-b').textContent = refLabel(state.compare.to);
+    }
+  }
+
+  function refLabel(ref) {
+    return ref === 'current' ? 'Current drawing' : `v${ref}`;
+  }
+
+  function versionSelect(value, onChange) {
+    const select = h('select', null,
+      h('option', { value: 'current', text: 'Current drawing' }),
+      ...state.versions.slice().reverse().map((v) => h('option', { value: v.n, text: `v${v.n} · ${v.author === 'claude' ? 'Claude' : 'You'} · ${v.message}` })));
+    select.value = String(value);
+    select.addEventListener('change', () => onChange(select.value === 'current' ? 'current' : Number(select.value)));
+    return select;
+  }
+
+  function renderModeBar() {
+    const bar = $('mode-bar');
+    if (state.mode === 'edit') {
+      bar.hidden = true;
+      svg.classList.remove('readonly');
+      return;
+    }
+    svg.classList.add('readonly');
+    bar.hidden = false;
+    if (state.mode === 'view') {
+      const v = state.versions.find((x) => x.n === state.viewVersion);
+      bar.replaceChildren(
+        h('strong', { text: `Viewing v${v.n}` }),
+        h('span', { class: 'muted', text: `${v.author === 'claude' ? 'Claude' : 'You'} · ${v.message}` }),
+        h('span', { class: 'spacer' }),
+        h('button', { class: 'small', text: 'Compare with current', onclick: () => openCompare(v.n, 'current') }),
+        h('button', { class: 'small', text: 'Restore this version', onclick: async () => {
+          await api('POST', `${base}/versions/${v.n}/restore`);
+          backToEdit();
+          refresh();
+        } }),
+        h('button', { class: 'small primary', text: 'Back to drawing', onclick: backToEdit }));
+      return;
+    }
+    const c = state.compare;
+    const layout = h('div', { class: 'segmented' },
+      ...[['overlay', 'Overlay'], ['side', 'Side by side']].map(([value, label]) => h('button', {
+        class: `small${c.layout === value ? ' active' : ''}`, text: label,
+        onclick: () => {
+          c.layout = value;
+          renderModeBar();
+          applyLayout();
+          const sides = compareSides();
+          fit(sides.before.concat(sides.after));
+          render();
+        },
+      })));
+    bar.replaceChildren(
+      h('strong', { text: 'Compare' }),
+      versionSelect(c.from, (v) => openCompare(v, c.to)),
+      h('span', { text: '→' }),
+      versionSelect(c.to, (v) => openCompare(c.from, v)),
+      layout,
+      h('span', { id: 'compare-summary', class: 'muted' }),
+      h('span', { class: 'legend' },
+        h('i', { class: 'lg added' }), 'added', h('i', { class: 'lg changed' }), 'changed', h('i', { class: 'lg removed' }), 'removed'),
+      h('span', { class: 'spacer' }),
+      h('button', { class: 'small primary', text: 'Back to drawing', onclick: backToEdit }));
+  }
+
+  function selectTab(name) {
+    for (const btn of document.querySelectorAll('[data-tab]')) btn.classList.toggle('active', btn.dataset.tab === name);
+    $('tab-comments').hidden = name !== 'comments';
+    $('tab-versions').hidden = name !== 'versions';
+  }
+
+  // ---------- text editing ----------
+
+  function openText(x, y, el) {
+    textEdit = { x, y, el };
+    const ed = $('text-editor');
+    ed.hidden = false;
+    ed.value = el ? el.text || '' : '';
+    ed.style.color = el ? el.color : state.color;
+    positionTextEditor();
+    ed.focus();
+    ed.select();
+  }
+
+  function positionTextEditor() {
+    if (!textEdit) return;
+    const ed = $('text-editor');
+    const el = textEdit.el;
+    const fontSize = (el ? el.fontSize : 20) * state.view.zoom;
+    ed.style.fontSize = `${fontSize}px`;
+    if (el && el.type !== 'text') {
+      const [sx, sy] = toScreen(el.x, el.y);
+      ed.style.left = `${sx}px`;
+      ed.style.top = `${sy + (el.h * state.view.zoom) / 2 - fontSize * 0.8}px`;
+      ed.style.width = `${el.w * state.view.zoom}px`;
+      ed.style.textAlign = 'center';
+    } else {
+      const [sx, sy] = toScreen(el ? el.x : textEdit.x, el ? el.y : textEdit.y);
+      ed.style.left = `${sx}px`;
+      ed.style.top = `${sy}px`;
+      ed.style.width = `${Math.max(160, ed.value.split('\n').reduce((m, l) => Math.max(m, l.length), 0) * fontSize * 0.62 + 30)}px`;
+      ed.style.textAlign = 'left';
+    }
+    ed.rows = Math.max(1, ed.value.split('\n').length);
+  }
+
+  function finishText(save) {
+    if (!textEdit) return;
+    const ed = $('text-editor');
+    const { x, y, el } = textEdit;
+    textEdit = null;
+    ed.hidden = true;
+    if (!save) return;
+    const value = ed.value.replace(/\s+$/, '');
+    if (el) {
+      if (value === (el.text || '')) return;
+      if (el.type === 'text' && !value.trim()) change([{ op: 'delete', id: el.id }]);
+      else change([{ op: 'update', id: el.id, set: { text: value || null } }]);
+    } else if (value.trim()) {
+      addElement({ type: 'text', x, y, text: value, color: state.color, fontSize: 20 });
+    }
+  }
+
+  // ---------- pointer interaction ----------
+
+  function handleAt(x, y) {
+    if (state.selection.size !== 1) return null;
+    const el = state.elements.find((e) => state.selection.has(e.id));
+    if (!el || (el.type !== 'rect' && el.type !== 'ellipse')) return null;
+    const r = 9 / state.view.zoom;
+    return Math.abs(x - (el.x + el.w)) <= r && Math.abs(y - (el.y + el.h)) <= r ? el : null;
+  }
+
+  function onPointerDown(evt) {
+    if (evt.button === 2) return;
+    if (textEdit) finishText(true);
+    const target = evt.currentTarget;
+    const [x, y] = toWorld(evt, target);
+    const pin = evt.target.closest && evt.target.closest('[data-comment]');
+    if (pin && pin.dataset.comment !== 'new' && state.mode === 'edit' && state.tool !== 'hand' && !spaceHeld) {
+      focusComment(pin.dataset.comment, false);
+      return;
+    }
+    const tool = spaceHeld || evt.button === 1 || state.mode !== 'edit' ? 'hand' : state.tool;
+    target.setPointerCapture(evt.pointerId);
+    const tolerance = 4 / state.view.zoom;
+    if (tool === 'hand') {
+      gesture = { kind: 'pan', cx: evt.clientX, cy: evt.clientY, vx: state.view.x, vy: state.view.y };
+    } else if (tool === 'select') {
+      const handle = handleAt(x, y);
+      if (handle) {
+        gesture = { kind: 'resize', id: handle.id, el: handle, start: [x, y] };
+        return;
+      }
+      const hit = S.topHit(state.elements, x, y, tolerance);
+      if (hit) {
+        if (evt.shiftKey) {
+          if (state.selection.has(hit.id)) state.selection.delete(hit.id);
+          else state.selection.add(hit.id);
+        } else if (!state.selection.has(hit.id)) {
+          state.selection = new Set([hit.id]);
+        }
+        gesture = { kind: 'move', start: [x, y], dx: 0, dy: 0 };
+      } else {
+        if (!evt.shiftKey) state.selection.clear();
+        gesture = { kind: 'marquee', start: [x, y], end: [x, y], additive: evt.shiftKey };
+      }
+    } else if (tool === 'pen') {
+      gesture = { kind: 'draw', draft: { id: 'draft', type: 'freehand', points: [[x, y], [x, y]], color: state.color, strokeWidth: state.width, seed: 1 } };
+    } else if (tool === 'rect' || tool === 'ellipse') {
+      gesture = { kind: 'shape', start: [x, y], draft: null, type: tool };
+    } else if (tool === 'line' || tool === 'arrow') {
+      gesture = { kind: 'shape', start: [x, y], draft: null, type: tool };
+    } else if (tool === 'text') {
+      const hit = S.topHit(state.elements, x, y, tolerance);
+      target.releasePointerCapture(evt.pointerId);
+      evt.preventDefault();
+      if (hit && ['text', 'rect', 'ellipse'].includes(hit.type)) openText(x, y, hit);
+      else openText(x, y, null);
+      return;
+    } else if (tool === 'comment') {
+      target.releasePointerCapture(evt.pointerId);
+      evt.preventDefault();
+      openComment(x, y);
+      return;
+    } else if (tool === 'eraser') {
+      gesture = { kind: 'erase', hits: new Set() };
+      const hit = S.topHit(state.elements, x, y, 6 / state.view.zoom);
+      if (hit) gesture.hits.add(hit.id);
+    }
+    render();
+  }
+
+  function onPointerMove(evt) {
+    if (!gesture) return;
+    const [x, y] = toWorld(evt, evt.currentTarget);
+    if (gesture.kind === 'pan') {
+      state.view.x = gesture.vx - (evt.clientX - gesture.cx) / state.view.zoom;
+      state.view.y = gesture.vy - (evt.clientY - gesture.cy) / state.view.zoom;
+      applyView();
+      return;
+    }
+    if (gesture.kind === 'draw') {
+      const pts = gesture.draft.points;
+      const last = pts[pts.length - 1];
+      if (Math.hypot(x - last[0], y - last[1]) * state.view.zoom >= 2.5) pts.push([Math.round(x * 10) / 10, Math.round(y * 10) / 10]);
+      renderOverlay(state.elements);
+      return;
+    }
+    if (gesture.kind === 'shape') {
+      const [sx, sy] = gesture.start;
+      if (gesture.type === 'rect' || gesture.type === 'ellipse') {
+        gesture.draft = { id: 'draft', type: gesture.type, x: Math.min(sx, x), y: Math.min(sy, y), w: Math.abs(x - sx), h: Math.abs(y - sy), color: state.color, strokeWidth: state.width, fill: state.fill ? state.color : undefined, seed: gesture.seed || (gesture.seed = S.newSeed()) };
+      } else {
+        gesture.draft = { id: 'draft', type: gesture.type, points: [[sx, sy], [x, y]], color: state.color, strokeWidth: state.width, seed: gesture.seed || (gesture.seed = S.newSeed()) };
+      }
+      renderOverlay(state.elements);
+      return;
+    }
+    if (gesture.kind === 'move') {
+      gesture.dx = Math.round(x - gesture.start[0]);
+      gesture.dy = Math.round(y - gesture.start[1]);
+      render();
+      return;
+    }
+    if (gesture.kind === 'resize') {
+      const el = gesture.el;
+      gesture.preview = Object.assign({}, el, { w: Math.max(10, Math.round(el.w + x - gesture.start[0])), h: Math.max(10, Math.round(el.h + y - gesture.start[1])) });
+      render();
+      return;
+    }
+    if (gesture.kind === 'marquee') {
+      gesture.end = [x, y];
+      renderOverlay(state.elements);
+      return;
+    }
+    if (gesture.kind === 'erase') {
+      const hit = S.topHit(state.elements.filter((e) => !gesture.hits.has(e.id)), x, y, 6 / state.view.zoom);
+      if (hit) {
+        gesture.hits.add(hit.id);
+        render();
+      }
+    }
+  }
+
+  function onPointerUp() {
+    const g = gesture;
+    gesture = null;
+    if (!g) return;
+    if (g.kind === 'draw') {
+      if (g.draft.points.length > 2 || Math.hypot(g.draft.points[0][0] - g.draft.points[1][0], g.draft.points[0][1] - g.draft.points[1][1]) > 0) {
+        addElement(Object.assign({}, g.draft, { id: undefined, seed: undefined }));
+      } else {
+        const [px, py] = g.draft.points[0];
+        addElement(Object.assign({}, g.draft, { id: undefined, seed: undefined, points: [[px, py], [px + 0.5, py + 0.5]] }));
+      }
+    } else if (g.kind === 'shape' && g.draft) {
+      const big = g.draft.points ? Math.hypot(g.draft.points[1][0] - g.draft.points[0][0], g.draft.points[1][1] - g.draft.points[0][1]) > 4 : g.draft.w > 4 && g.draft.h > 4;
+      if (big) {
+        const el = addElement(Object.assign({}, g.draft, { id: undefined }));
+        if (el.type === 'rect' || el.type === 'ellipse') state.lastShape = el.id;
+      }
+    } else if (g.kind === 'move' && (g.dx || g.dy)) {
+      change([...state.selection].map((id) => ({ op: 'move', id, dx: g.dx, dy: g.dy })));
+    } else if (g.kind === 'resize' && g.preview) {
+      change([{ op: 'update', id: g.id, set: { w: g.preview.w, h: g.preview.h } }]);
+    } else if (g.kind === 'marquee') {
+      const box = normRect(g.start, g.end);
+      if (box.w > 2 || box.h > 2) {
+        for (const el of state.elements) {
+          const b = S.bbox(el);
+          if (b.x >= box.x && b.y >= box.y && b.x + b.w <= box.x + box.w && b.y + b.h <= box.y + box.h) state.selection.add(el.id);
+        }
+      }
+    } else if (g.kind === 'erase' && g.hits.size) {
+      change([...g.hits].map((id) => ({ op: 'delete', id })));
+    }
+    render();
+    if (refreshWanted) {
+      refreshWanted = false;
+      refresh();
+    }
+  }
+
+  function onDoubleClick(evt) {
+    if (state.mode !== 'edit' || state.tool !== 'select') return;
+    const [x, y] = toWorld(evt);
+    const hit = S.topHit(state.elements, x, y, 4 / state.view.zoom);
+    if (hit && ['text', 'rect', 'ellipse'].includes(hit.type)) openText(x, y, hit);
+    else if (!hit) openText(x, y, null);
+  }
+
+  function onWheel(evt) {
+    evt.preventDefault();
+    if (evt.ctrlKey || evt.metaKey) {
+      zoomAt(Math.exp(-evt.deltaY * 0.01), evt.clientX, evt.clientY);
+    } else {
+      state.view.x += evt.deltaX / state.view.zoom;
+      state.view.y += evt.deltaY / state.view.zoom;
+      applyView();
+    }
+  }
+
+  function typing(evt) {
+    const t = evt.target;
+    return t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable);
+  }
+
+  function onKeyDown(evt) {
+    const mod = evt.metaKey || evt.ctrlKey;
+    if (mod && evt.key.toLowerCase() === 's') {
+      evt.preventDefault();
+      $('save-form').requestSubmit();
+      return;
+    }
+    if (typing(evt)) return;
+    if (mod && evt.key.toLowerCase() === 'z') {
+      evt.preventDefault();
+      if (state.mode === 'edit') (evt.shiftKey ? redo : undo)();
+      return;
+    }
+    if (mod && evt.key === '0') {
+      evt.preventDefault();
+      fit();
+      return;
+    }
+    if (mod && (evt.key === '=' || evt.key === '+' || evt.key === '-')) {
+      evt.preventDefault();
+      const s = size(svg);
+      zoomAt(evt.key === '-' ? 1 / 1.2 : 1.2, s.left + s.w / 2, s.top + s.h / 2);
+      return;
+    }
+    if (mod && evt.key.toLowerCase() === 'a' && state.mode === 'edit') {
+      evt.preventDefault();
+      setTool('select');
+      state.selection = new Set(state.elements.map((e) => e.id));
+      render();
+      return;
+    }
+    if (mod && evt.key.toLowerCase() === 'd' && state.selection.size) {
+      evt.preventDefault();
+      const copies = selectedElements().map((el) => S.normalizeElement(Object.assign(S.translate(el, 20, 20), { id: undefined, seed: undefined })));
+      commit(copies.map((element) => ({ op: 'add', element })), copies.map((el) => ({ op: 'delete', id: el.id })));
+      state.selection = new Set(copies.map((e) => e.id));
+      render();
+      return;
+    }
+    if (mod) return;
+    if (evt.key === ' ') {
+      if (!spaceHeld) {
+        spaceHeld = true;
+        renderTools();
+      }
+      evt.preventDefault();
+      return;
+    }
+    if (evt.key === 'Escape') {
+      if (!$('claude-panel').hidden) {
+        closeClaude();
+        return;
+      }
+      if (state.mode !== 'edit') backToEdit();
+      state.selection.clear();
+      closeComment();
+      render();
+      return;
+    }
+    if ((evt.key === 'Delete' || evt.key === 'Backspace') && state.mode === 'edit') {
+      evt.preventDefault();
+      deleteSelection();
+      return;
+    }
+    if (evt.key.startsWith('Arrow') && state.selection.size && state.mode === 'edit') {
+      evt.preventDefault();
+      const step = evt.shiftKey ? 10 : 1;
+      const d = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[evt.key];
+      change([...state.selection].map((id) => ({ op: 'move', id, dx: d[0], dy: d[1] })));
+      return;
+    }
+    if (evt.key === 'Enter' && state.selection.size === 1 && state.mode === 'edit') {
+      const el = selectedElements()[0];
+      if (['text', 'rect', 'ellipse'].includes(el.type)) {
+        evt.preventDefault();
+        openText(el.x, el.y, el);
+      }
+      return;
+    }
+    const key = evt.key.toLowerCase();
+    if (key === 'f') {
+      $('fill-toggle').click();
+      return;
+    }
+    if (SHORTCUTS[key]) setTool(SHORTCUTS[key]);
+  }
+
+  function onKeyUp(evt) {
+    if (evt.key === ' ') {
+      spaceHeld = false;
+      renderTools();
+    }
+  }
+
+  // ---------- Claude ----------
+
+  const MODE_KEY = 'imagination.claudeMode';
+  const CLAUDE_HELP = {
+    'sketch-comments': {
+      acceptEdits: 'Claude reads the sketch and your open comments, changes the drawing, and resolves or replies to each comment. Its edits are saved as Claude versions you can compare. It works only through imagination; anything else needs your approval here.',
+      auto: 'Claude reads the sketch and your open comments, changes the drawing, and resolves or replies to each comment. Its edits are saved as Claude versions you can compare. Claude Code\'s auto mode decides for itself whether to allow each action.',
+    },
+    build: {
+      acceptEdits: 'redline attaches this sketch to the repository\'s review and Claude builds what it shows there. Follow the run, answer its questions and review its changes in redline.',
+      auto: 'redline attaches this sketch to the repository\'s review and Claude builds what it shows there, in auto mode. Follow the run and review its changes in redline.',
+    },
+  };
+  const PLACEHOLDER = {
+    'sketch-comments': 'Extra instructions (optional), e.g. Try two variants of the header.',
+    build: 'Extra instructions (optional), e.g. Put it under the settings section.',
+  };
+  let claudeTimer = null;
+  let repoList = null;
+  const seenPermissions = new Set();
+
+  const claudeTask = () => document.querySelector('input[name="claude-task"]:checked').value;
+  const claudeMode = () => document.querySelector('input[name="claude-mode"]:checked').value;
+
+  function md(text) {
+    const esc = (v) => S.escapeXml(v);
+    const inline = (v) => esc(v).replace(/`([^`\n]+)`/g, '<code>$1</code>').replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
+    return String(text).split(/\n{2,}/).map((block) => {
+      const lines = block.split('\n');
+      if (lines.every((l) => /^\s*[-*]\s+/.test(l))) return `<ul>${lines.map((l) => `<li>${inline(l.replace(/^\s*[-*]\s+/, ''))}</li>`).join('')}</ul>`;
+      return `<p>${lines.map(inline).join('<br>')}</p>`;
+    }).join('');
+  }
+
+  function logHtml(entries) {
+    const esc = (v) => S.escapeXml(v);
+    return entries.map((e) => {
+      if (e.t === 'tool') return `<li class="lg-tool"><span class="lg-name">${esc(e.name.replace(/^mcp__imagination__/, ''))}</span> ${esc(e.text)}</li>`;
+      if (e.t === 'error') return `<li class="lg-error">${esc(e.text)}</li>`;
+      if (e.t === 'result') return `<li class="lg-result">${md(e.text)}</li>`;
+      if (e.t === 'info') return `<li class="lg-info">${esc(e.text)}</li>`;
+      if (e.t === 'ask') return `<li class="lg-ask">${esc(e.text)}</li>`;
+      return `<li class="lg-text">${md(e.text)}</li>`;
+    }).join('');
+  }
+
+  function renderClaudeButton() {
+    const c = state.claude;
+    const running = c && c.status === 'running';
+    const waiting = running && c.pending && c.pending.length > 0;
+    const btn = $('claude-button');
+    btn.textContent = waiting ? 'Claude needs your approval' : running ? 'Claude is working…' : 'Send to Claude';
+    btn.classList.toggle('is-waiting', Boolean(waiting));
+    btn.classList.toggle('is-running', Boolean(running && !waiting));
+  }
+
+  function renderPermissions() {
+    const c = state.claude;
+    const pending = c && c.status === 'running' ? c.pending || [] : [];
+    const box = $('claude-perms');
+    const signature = pending.map((p) => p.id).join(',');
+    if (box.dataset.signature === signature) return;
+    box.dataset.signature = signature;
+    box.replaceChildren(...pending.map((p) => h('div', { class: 'perm' },
+      h('div', { class: 'perm-title', text: p.title }),
+      h('code', { class: 'perm-detail', text: p.detail }),
+      h('div', { class: 'row' },
+        h('button', { class: 'small primary', text: 'Allow once', onclick: () => decide(p.id, 'allow') }),
+        p.ruleLabel ? h('button', { class: 'small', text: p.ruleLabel, onclick: () => decide(p.id, 'allow-run') }) : null,
+        h('span', { class: 'spacer' }),
+        h('button', { class: 'small danger', text: 'Deny', onclick: () => decide(p.id, 'deny') })))));
+    const fresh = pending.filter((p) => !seenPermissions.has(p.id));
+    fresh.forEach((p) => seenPermissions.add(p.id));
+    if (fresh.length) {
+      openClaude();
+      toast('Claude is waiting for your approval in the Claude panel.');
+    }
+  }
+
+  async function decide(id, decision) {
+    try {
+      state.claude = await api('POST', `${base}/claude/permission`, { id, decision });
+      renderClaude();
+    } catch (err) {
+      toast(err.message);
+    }
+  }
+
+  function claudeHint() {
+    if (claudeTask() === 'build') {
+      if (!repoList) return 'Loading repositories from redline…';
+      return $('claude-repo').value ? 'Claude will build this sketch in the repository you picked.' : 'Pick a repository.';
+    }
+    const open = state.comments.filter((c) => !isResolved(c));
+    if (!open.length) return 'Add a comment first: pick the Comment tool (C) and click the sketch.';
+    const flagged = open.filter((c) => c.author === 'claude').length;
+    return `${open.length} open comment${open.length === 1 ? '' : 's'}${flagged ? ` (${flagged} from Claude)` : ''} will be sent.`;
+  }
+
+  function renderClaude() {
+    renderClaudeButton();
+    if ($('claude-panel').hidden) return;
+    const c = state.claude || { status: 'idle', log: [] };
+    const running = c.status === 'running';
+    const task = claudeTask();
+    $('claude-form').hidden = running;
+    $('claude-repo-field').hidden = task !== 'build';
+    $('claude-help').textContent = CLAUDE_HELP[task][claudeMode()];
+    $('claude-instructions').placeholder = PLACEHOLDER[task];
+    $('claude-hint').textContent = claudeHint();
+    const ready = task === 'build' ? Boolean($('claude-repo').value) : state.comments.some((x) => !isResolved(x));
+    $('claude-start').disabled = !ready || running;
+    $('claude-start').textContent = task === 'build' ? 'Build in redline' : 'Start';
+    $('claude-status').textContent = { running: 'Working…', done: 'Finished', failed: 'Failed' }[c.status] || '';
+    $('claude-status').className = `claude-status st-${c.status}`;
+    renderPermissions();
+    const log = $('claude-log');
+    const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
+    log.innerHTML = logHtml(c.log || []);
+    if (atBottom) log.scrollTop = log.scrollHeight;
+    const actions = [];
+    if (running) actions.push(h('button', { text: 'Stop Claude', onclick: () => api('POST', `${base}/claude/stop`).then((snap) => { state.claude = snap; renderClaude(); }, (err) => toast(err.message)) }));
+    if (!running && c.status !== 'idle' && state.meta.head > 1) {
+      actions.push(h('button', { class: 'primary', text: 'Compare with the version before', onclick: () => openCompare(Math.max(1, state.meta.head - 1), state.meta.head) }));
+    }
+    if (!running && c.costUsd != null) actions.push(h('span', { class: 'muted', text: `Cost: $${c.costUsd.toFixed(2)}` }));
+    $('claude-actions').replaceChildren(...actions);
+  }
+
+  async function loadRepos() {
+    if (repoList) return;
+    try {
+      repoList = (await api('GET', '/api/redline/repos')).repos;
+      const select = $('claude-repo');
+      const source = state.meta.source && state.meta.source.root;
+      select.replaceChildren(h('option', { value: '', text: 'Pick a repository' }),
+        ...repoList.map((r) => h('option', { value: r.path, text: `${r.rel || r.name}${r.branch ? ` (${r.branch})` : ''}${r.changed ? ` · ${r.changed} changed` : ''}` })));
+      if (source && repoList.some((r) => r.path === source)) select.value = source;
+    } catch (err) {
+      repoList = [];
+      $('claude-repo').replaceChildren(h('option', { value: '', text: err.message }));
+    }
+    renderClaude();
+  }
+
+  function openClaude() {
+    $('claude-panel').hidden = false;
+    document.body.classList.add('has-drawer');
+    if (claudeTask() === 'build') loadRepos();
+    renderClaude();
+    render();
+  }
+
+  function closeClaude() {
+    $('claude-panel').hidden = true;
+    document.body.classList.remove('has-drawer');
+    render();
+  }
+
+  async function startClaude() {
+    const task = claudeTask();
+    const body = { instructions: $('claude-instructions').value, permissionMode: claudeMode() };
+    if (task === 'build') {
+      const tab = window.open('', '_blank');
+      try {
+        const { url } = await api('POST', `${base}/build`, Object.assign(body, { repoPath: $('claude-repo').value }));
+        if (tab) tab.location.href = url;
+        toast('Claude is building the sketch. Follow it in the redline tab.');
+        $('claude-instructions').value = '';
+      } catch (err) {
+        if (tab) tab.close();
+        toast(err.message);
+      }
+      return;
+    }
+    try {
+      state.claude = await api('POST', `${base}/claude/start`, body);
+      $('claude-instructions').value = '';
+      renderClaude();
+      watchClaude();
+    } catch (err) {
+      toast(err.message);
+    }
+  }
+
+  function watchClaude() {
+    clearTimeout(claudeTimer);
+    claudeTimer = setTimeout(async () => {
+      try {
+        const prev = state.claude && state.claude.status;
+        state.claude = await api('GET', `${base}/claude`);
+        renderClaude();
+        if (state.claude.status === 'running') watchClaude();
+        else if (prev === 'running') toast(state.claude.status === 'done' ? 'Claude finished. Check its versions and replies.' : 'Claude stopped before finishing.');
+      } catch {
+        watchClaude();
+      }
+    }, 1500);
+  }
+
+  function initClaude() {
+    let saved = null;
+    try {
+      saved = localStorage.getItem(MODE_KEY);
+    } catch {
+      saved = null;
+    }
+    const mode = ['acceptEdits', 'auto'].includes(saved) ? saved : 'acceptEdits';
+    document.querySelector(`input[name="claude-mode"][value="${mode}"]`).checked = true;
+    $('claude-button').addEventListener('click', () => ($('claude-panel').hidden ? openClaude() : closeClaude()));
+    $('claude-close').addEventListener('click', closeClaude);
+    $('claude-start').addEventListener('click', startClaude);
+    $('claude-task').addEventListener('change', () => {
+      if (claudeTask() === 'build') loadRepos();
+      renderClaude();
+    });
+    $('claude-repo').addEventListener('change', renderClaude);
+    $('claude-mode').addEventListener('change', () => {
+      try {
+        localStorage.setItem(MODE_KEY, claudeMode());
+      } catch {
+        // per-browser convenience only
+      }
+      renderClaude();
+    });
+  }
+
+  // ---------- wiring ----------
+
+  function wire() {
+    for (const target of [svg, svgB]) {
+      target.addEventListener('pointerdown', onPointerDown);
+      target.addEventListener('pointermove', onPointerMove);
+      target.addEventListener('pointerup', onPointerUp);
+      target.addEventListener('pointercancel', onPointerUp);
+      target.addEventListener('wheel', onWheel, { passive: false });
+    }
+    svg.addEventListener('dblclick', onDoubleClick);
+    svg.addEventListener('mousedown', (evt) => {
+      if (textEdit || commentDraft) evt.preventDefault();
+    });
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('resize', () => render());
+
+    const ed = $('text-editor');
+    ed.addEventListener('keydown', (evt) => {
+      if (evt.key === 'Enter' && !evt.shiftKey) {
+        evt.preventDefault();
+        finishText(true);
+      } else if (evt.key === 'Escape') {
+        evt.preventDefault();
+        finishText(false);
+      }
+      evt.stopPropagation();
+    });
+    ed.addEventListener('input', positionTextEditor);
+    ed.addEventListener('blur', () => finishText(true));
+
+    $('title').addEventListener('change', async () => {
+      const title = $('title').value.trim();
+      if (!title) {
+        $('title').value = state.meta.title;
+        return;
+      }
+      state.meta = await api('PATCH', base, { title });
+      renderChrome();
+    });
+    $('title').addEventListener('keydown', (evt) => {
+      if (evt.key === 'Enter') $('title').blur();
+    });
+
+    $('save-form').addEventListener('submit', (evt) => {
+      evt.preventDefault();
+      if ($('save-button').disabled) return;
+      const message = $('save-message').value.trim();
+      $('save-message').value = '';
+      queue(async () => {
+        const { n } = await api('POST', `${base}/versions`, { message });
+        lastVersionSeen = Math.max(lastVersionSeen, n);
+        toast(`Saved v${n}`);
+      }).then(refresh);
+    });
+
+    for (const btn of document.querySelectorAll('[data-tab]')) btn.addEventListener('click', () => selectTab(btn.dataset.tab));
+    $('show-resolved').addEventListener('change', (evt) => {
+      state.showResolved = evt.target.checked;
+      renderComments();
+      render();
+    });
+
+    events(`${base}/events`, (event) => {
+      if (event.kind === 'draft' && event.source === clientId) return;
+      if (event.kind === 'deleted') {
+        location.href = '/';
+        return;
+      }
+      if (state.versionCache && event.kind === 'version') delete state.versionCache[event.n];
+      refresh();
+    });
+  }
+
+  async function start() {
+    buildToolbar();
+    buildCommentPopover();
+    initClaude();
+    wire();
+    renderTools();
+    await refresh();
+    await syncChain;
+    state.claude = await api('GET', `${base}/claude`).catch(() => null);
+    renderClaude();
+    if (state.claude && state.claude.status === 'running') watchClaude();
+    fit(state.elements);
+    if (!state.elements.length) {
+      const s = size(svg);
+      state.view = { x: -s.w / 2, y: -s.h / 2, zoom: 1 };
+    }
+    render();
+  }
+
+  start();
+})();

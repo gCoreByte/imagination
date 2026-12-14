@@ -1,0 +1,24 @@
+{
+  "name": "imagination",
+  "version": "0.1.0",
+  "scripts": {
+    "start": "node bin/imagination serve",
+    "test": "node --test test/*.test.js"
+  },
+  "license": "UNLICENSED",
+  "description": "Local sketchpad Claude can read, edit and comment on over MCP, with versions",
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@resvg/resvg-js": "^2.6.2",
+    "redline": "file:../redline",
+    "roughjs": "^4.6.6",
+    "zod": "^4.6.7"
+  },
+  "private": true,
+  "bin": {
+    "imagination": "bin/imagination"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

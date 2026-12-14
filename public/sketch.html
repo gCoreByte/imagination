@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="imagination-token" content="__IMAGINATION_TOKEN__">
+  <title>imagination</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/rough.js" defer></script>
+  <script src="/shared.js" defer></script>
+  <script src="/common.js" defer></script>
+  <script src="/app.js" defer></script>
+</head>
+<body class="editor">
+  <header class="topbar">
+    <a class="back" href="/" title="All sketches">← Sketches</a>
+    <input id="title" class="title-input" type="text" maxlength="120" aria-label="Sketch title">
+    <span id="status" class="status"></span>
+    <span id="source" class="source" hidden></span>
+    <form id="save-form" class="save-form">
+      <input id="save-message" type="text" maxlength="300" placeholder="What changed?" aria-label="Version message">
+      <button id="save-button" type="submit" title="Save version (⌘S)">Save version</button>
+    </form>
+    <button id="claude-button" class="primary" type="button">Send to Claude</button>
+  </header>
+
+  <div class="workspace">
+    <nav class="toolbar" aria-label="Tools">
+      <div class="tool-group" id="tools">
+        <button data-tool="select" title="Select and move (V)">⬚<span>Select</span></button>
+        <button data-tool="pen" title="Pen (P)">✎<span>Pen</span></button>
+        <button data-tool="rect" title="Rectangle (R)">▭<span>Box</span></button>
+        <button data-tool="ellipse" title="Ellipse (O)">◯<span>Ellipse</span></button>
+        <button data-tool="arrow" title="Arrow (A)">→<span>Arrow</span></button>
+        <button data-tool="line" title="Line (L)">╱<span>Line</span></button>
+        <button data-tool="text" title="Text (T)">T<span>Text</span></button>
+        <button data-tool="eraser" title="Eraser (E)">⌫<span>Erase</span></button>
+        <button data-tool="comment" title="Comment (C)" class="comment-tool">●<span>Comment</span></button>
+        <button data-tool="hand" title="Pan (H, or hold Space)">✋<span>Pan</span></button>
+      </div>
+      <div class="tool-group swatches" id="colors" aria-label="Color"></div>
+      <div class="tool-group" id="widths" aria-label="Stroke width">
+        <button id="fill-toggle" title="Fill boxes and ellipses (F)">▨<span>Fill</span></button>
+      </div>
+      <div class="tool-group">
+        <button id="undo" title="Undo (⌘Z)">↶<span>Undo</span></button>
+        <button id="redo" title="Redo (⇧⌘Z)">↷<span>Redo</span></button>
+        <button id="zoom-fit" title="Fit to screen (⌘0)">⤢<span>Fit</span></button>
+      </div>
+    </nav>
+
+    <main class="stage" id="stage">
+      <div class="mode-bar" id="mode-bar" hidden></div>
+      <div class="canvases" id="canvases">
+        <div class="pane" id="pane-a">
+          <div class="pane-label" id="label-a" hidden></div>
+          <svg id="canvas" class="canvas" xmlns="http://www.w3.org/2000/svg">
+            <g id="layer-content"></g>
+            <g id="layer-overlay"></g>
+            <g id="layer-pins"></g>
+          </svg>
+        </div>
+        <div class="pane" id="pane-b" hidden>
+          <div class="pane-label" id="label-b"></div>
+          <svg id="canvas-b" class="canvas" xmlns="http://www.w3.org/2000/svg">
+            <g id="layer-content-b"></g>
+          </svg>
+        </div>
+      </div>
+      <textarea id="text-editor" class="text-editor" hidden spellcheck="false"></textarea>
+      <form id="comment-popover" class="popover" hidden>
+        <textarea id="comment-text" rows="3" placeholder="Comment"></textarea>
+        <div class="popover-actions">
+          <button type="button" class="link" id="comment-cancel">Cancel</button>
+          <button type="submit" class="primary">Add comment</button>
+        </div>
+      </form>
+      <div class="zoom-label" id="zoom-label"></div>
+    </main>
+
+    <aside class="drawer" id="claude-panel" hidden aria-label="Claude Code">
+      <header class="drawer-head">
+        <h2>Claude Code</h2>
+        <span class="claude-status" id="claude-status"></span>
+        <span class="spacer"></span>
+        <button class="link" id="claude-close" aria-label="Close panel">✕</button>
+      </header>
+      <div class="drawer-body">
+        <div id="claude-form">
+          <fieldset class="seg" id="claude-task" aria-label="Task">
+            <label><input type="radio" name="claude-task" value="sketch-comments" checked><span>Update the sketch</span></label>
+            <label><input type="radio" name="claude-task" value="build"><span>Build it in a repository</span></label>
+          </fieldset>
+          <label class="field" id="claude-repo-field" hidden>
+            <span>Repository</span>
+            <select id="claude-repo"></select>
+          </label>
+          <fieldset class="seg" id="claude-mode" aria-label="Permissions">
+            <label><input type="radio" name="claude-mode" value="acceptEdits" checked><span>Ask me</span></label>
+            <label><input type="radio" name="claude-mode" value="auto"><span>Auto mode</span></label>
+          </fieldset>
+          <p class="muted" id="claude-help"></p>
+          <textarea id="claude-instructions" rows="3"></textarea>
+          <div class="row">
+            <span class="muted" id="claude-hint"></span>
+            <span class="spacer"></span>
+            <button class="primary" id="claude-start">Start</button>
+          </div>
+        </div>
+        <div class="perm-list" id="claude-perms"></div>
+        <ol class="claude-log" id="claude-log"></ol>
+        <div class="row" id="claude-actions"></div>
+      </div>
+    </aside>
+
+    <aside class="sidebar">
+      <section id="selection-panel" class="panel" hidden></section>
+      <div class="tabs" role="tablist">
+        <button role="tab" data-tab="comments" class="active">Comments <span id="comment-count" class="count"></span></button>
+        <button role="tab" data-tab="versions">Versions <span id="version-count" class="count"></span></button>
+      </div>
+      <section id="tab-comments" class="tab-body">
+        <label class="check"><input type="checkbox" id="show-resolved"> Show resolved</label>
+        <div id="comment-list"></div>
+      </section>
+      <section id="tab-versions" class="tab-body" hidden>
+        <div id="version-list"></div>
+      </section>
+    </aside>
+  </div>
+</body>
+</html>
