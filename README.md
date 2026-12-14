@@ -65,6 +65,8 @@ args = ["mcp"]
 
 For any other MCP client, run `imagination mcp` as a stdio server.
 
+Edits and comments from an agent are tagged with its name. imagination takes the name from the `IMAGINATION_AGENT` or `REDLINE_AGENT` environment variable, then from the name the MCP client reports, such as Claude Code or Codex. Over HTTP, add `?agent=<name>` to the MCP URL.
+
 Then ask your agent things like:
 
 - "Look at my *Checkout* sketch and tell me what's missing."
@@ -96,7 +98,7 @@ Other shortcuts: `⌘Z` / `⇧⌘Z` undo and redo, `⌘D` duplicates, `⌘A` sel
 
 Your drawing saves as you go. To keep a snapshot you can compare against, type what changed and click **Save version** (`⌘S`).
 
-When Claude edits a sketch, the edit is saved as a separate version with a **Claude** tag. If you have unsaved drawing at that moment, it's saved first as a version of yours, so you can always compare your sketch with Claude's change. A notice appears when Claude saves a version. Click **Compare with previous** in it to see what changed.
+When an agent edits a sketch, the edit becomes a separate version that carries the agent's name. If you have unsaved drawing at that moment, it's saved first as a version of yours, so you can always compare your sketch with the agent's change. A notice appears when an agent saves a version. Click **Compare with previous** in it to see what changed.
 
 In the **Versions** tab:
 
@@ -108,7 +110,7 @@ In the **Versions** tab:
 Comments work the same way as in redline. They're pinned to the sketch with a numbered red marker and listed in the **Comments** tab. Click a comment to jump to its pin, or a pin to find its comment.
 
 - Click inside a shape to pin the comment to it. The pin follows the shape when you move it.
-- Claude's comments have a purple edge, a **Claude** tag and a kind: **Issue**, **Suggestion**, **Question** or **Nit**.
+- Agent comments have a purple edge, the agent's name and a kind: **Issue**, **Suggestion**, **Question** or **Nit**.
 - Use **Reply**, **Edit**, **Resolve** or **Reopen**, and **Delete** on each comment. Tick **Show resolved** to see resolved ones.
 - A comment shows **Reopened** if it was resolved and then opened again, and **Outdated** if the shape it was pinned to was deleted. It shows **Changed since resolved** when that shape changed after the comment was resolved, so you can check the fix is still there.
 
@@ -179,3 +181,7 @@ npm test
 ```
 
 `public/shared.js` holds the element model, ops, diffing and the SVG renderer. The browser and the server both use it, so what the agent sees matches what you drew.
+
+## License
+
+MIT. See [LICENSE](LICENSE). The software comes as is, without warranty of any kind.

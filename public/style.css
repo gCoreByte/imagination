@@ -146,7 +146,7 @@ textarea { resize: vertical; width: 100%; }
 .comment-actions { display: flex; gap: 4px; margin-left: -4px; }
 .reply-form { margin-top: 6px; }
 .author { font-size: 11px; font-weight: 600; padding: 1px 6px; border-radius: 4px; background: #f1f0ec; }
-.author.claude { background: #f3e8ff; color: var(--claude); }
+.author.agent { background: #f3e8ff; color: var(--claude); }
 
 .version { border: 1px solid var(--line); border-radius: var(--radius); padding: 8px 10px; margin-bottom: 8px; }
 .version.active { border-color: var(--accent); background: var(--accent-soft); }

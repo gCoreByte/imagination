@@ -120,8 +120,8 @@
 
   function announceNewVersions() {
     const latest = state.versions[state.versions.length - 1];
-    if (latest && lastVersionSeen && latest.n > lastVersionSeen && latest.author === 'claude') {
-      toast(`Claude saved v${latest.n}: ${latest.message}`, [['Compare with previous', () => openCompare(Math.max(1, latest.n - 1), latest.n)]]);
+    if (latest && lastVersionSeen && latest.n > lastVersionSeen && isAgent(latest.author)) {
+      toast(`${who(latest.author)} saved v${latest.n}: ${latest.message}`, [['Compare with previous', () => openCompare(Math.max(1, latest.n - 1), latest.n)]]);
     }
     lastVersionSeen = latest ? latest.n : 0;
   }
@@ -447,8 +447,12 @@
 
   // ---------- comments ----------
 
+  const KNOWN_AGENTS = { claude: 'Claude', codex: 'Codex', gemini: 'Gemini', agent: 'Agent' };
+  function isAgent(author) {
+    return Boolean(author) && author !== 'you' && author !== 'reviewer';
+  }
   function who(author) {
-    return author === 'claude' ? 'Claude' : 'You';
+    return isAgent(author) ? KNOWN_AGENTS[String(author).toLowerCase()] || author : 'You';
   }
 
   function commentApi(c, body) {
@@ -480,18 +484,18 @@
     const items = list.map((c) => {
       const resolved = isResolved(c);
       const tags = [];
-      if (c.author === 'claude') tags.push(h('span', { class: 'tag by-agent', text: 'Claude' }), h('span', { class: `tag kind-${c.kind || 'issue'}`, text: KIND_LABELS[c.kind] || 'Issue' }));
+      if (isAgent(c.author)) tags.push(h('span', { class: 'tag by-agent', text: who(c.author) }), h('span', { class: `tag kind-${c.kind || 'issue'}`, text: KIND_LABELS[c.kind] || 'Issue' }));
       if (c.reopenedAt) tags.push(h('span', { class: 'tag warn', title: `Reopened by ${who(c.reopenedBy)} after it was resolved`, text: 'Reopened' }));
       if (c.outdated) tags.push(h('span', { class: 'tag warn', title: 'The element this comment was pinned to has been deleted', text: 'Outdated' }));
       if (c.changedSinceResolved) tags.push(h('span', { class: 'tag warn', title: 'The element changed after this comment was resolved. Check that the fix is still there.', text: 'Changed since resolved' }));
       if (resolved) tags.push(h('span', { class: 'tag ok', text: 'Resolved' }));
-      const card = h('article', { class: `comment${c.author === 'claude' ? ' from-agent' : ''}${resolved ? ' is-resolved' : ''}${state.activeComment === c.id ? ' active' : ''}`, 'data-id': c.id },
+      const card = h('article', { class: `comment${isAgent(c.author) ? ' from-agent' : ''}${resolved ? ' is-resolved' : ''}${state.activeComment === c.id ? ' active' : ''}`, 'data-id': c.id },
         h('header', null,
           h('span', { class: 'pin-num', text: c.n }),
           ...tags,
           h('span', { class: 'muted', title: c.createdAt, text: timeAgo(c.createdAt) })),
         h('p', { class: 'c-body', text: c.body }),
-        ...(c.replies || []).map((r) => h('div', { class: `reply${r.author === 'claude' ? ' from-agent' : ''}` },
+        ...(c.replies || []).map((r) => h('div', { class: `reply${isAgent(r.author) ? ' from-agent' : ''}` },
           h('strong', { text: who(r.author) }), h('span', { class: 'muted', text: ` ${timeAgo(r.at)}` }), h('p', { text: r.body }))));
       const slot = h('div', { class: 'form-slot' });
       const showForm = (form) => {
@@ -588,7 +592,7 @@
       rows.push(h('div', { class: `version${viewing ? ' active' : ''}` },
         h('div', null,
           h('strong', { text: `v${v.n}` }),
-          h('span', { class: `author ${v.author}`, text: v.author === 'claude' ? 'Claude' : 'You' }),
+          h('span', { class: `author ${isAgent(v.author) ? 'agent' : 'you'}`, text: who(v.author) }),
           h('span', { class: 'muted', text: timeAgo(v.createdAt) })),
         h('p', { text: v.message }),
         h('div', { class: 'row' },
@@ -652,7 +656,7 @@
   function versionSelect(value, onChange) {
     const select = h('select', null,
       h('option', { value: 'current', text: 'Current drawing' }),
-      ...state.versions.slice().reverse().map((v) => h('option', { value: v.n, text: `v${v.n} · ${v.author === 'claude' ? 'Claude' : 'You'} · ${v.message}` })));
+      ...state.versions.slice().reverse().map((v) => h('option', { value: v.n, text: `v${v.n} · ${who(v.author)} · ${v.message}` })));
     select.value = String(value);
     select.addEventListener('change', () => onChange(select.value === 'current' ? 'current' : Number(select.value)));
     return select;
@@ -671,7 +675,7 @@
       const v = state.versions.find((x) => x.n === state.viewVersion);
       bar.replaceChildren(
         h('strong', { text: `Viewing v${v.n}` }),
-        h('span', { class: 'muted', text: `${v.author === 'claude' ? 'Claude' : 'You'} · ${v.message}` }),
+        h('span', { class: 'muted', text: `${who(v.author)} · ${v.message}` }),
         h('span', { class: 'spacer' }),
         h('button', { class: 'small', text: 'Compare with current', onclick: () => openCompare(v.n, 'current') }),
         h('button', { class: 'small', text: 'Restore this version', onclick: async () => {
@@ -1140,8 +1144,8 @@
     }
     const open = state.comments.filter((c) => !isResolved(c));
     if (!open.length) return 'Add a comment first: pick the Comment tool (C) and click the sketch.';
-    const flagged = open.filter((c) => c.author === 'claude').length;
-    return `${open.length} open comment${open.length === 1 ? '' : 's'}${flagged ? ` (${flagged} from Claude)` : ''} will be sent.`;
+    const flagged = open.filter((c) => isAgent(c.author)).length;
+    return `${open.length} open comment${open.length === 1 ? '' : 's'}${flagged ? ` (${flagged} from agents)` : ''} will be sent.`;
   }
 
   function renderClaude() {

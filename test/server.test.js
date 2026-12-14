@@ -21,7 +21,7 @@ async function withServer(fn) {
 }
 
 function mcp(base, token, method, params) {
-  return fetch(`${base}/mcp`, {
+  return fetch(`${base}/mcp?agent=claude`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', Authorization: `Bearer ${token}` },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
@@ -67,6 +67,15 @@ test('MCP tools: create, read with a picture, edit, compare, comment', async () 
     const comment = JSON.parse((await call('add_comment', { sketch: created.id, text: 'Make it bigger', element_id: 'hero', kind: 'suggestion' })).content[0].text);
     assert.strictEqual(comment.comment.author, 'claude');
     assert.strictEqual(comment.comment.kind, 'suggestion');
+
+    const fromCodex = await fetch(`${base}/mcp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', Authorization: `Bearer ${app.token}`, 'X-Imagination-Agent': 'codex' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'reply_comment', arguments: { sketch: created.id, comment: comment.comment.id, text: 'Done' } } }),
+    }).then((r) => r.json());
+    assert.ok(!fromCodex.result.isError, JSON.stringify(fromCodex));
+    const versions = JSON.parse((await call('read_sketch', { sketch: created.id })).content.find((c) => c.type === 'text').text);
+    assert.strictEqual(versions.comments.find((c) => c.id === comment.comment.id).replies[0].author, 'codex');
 
     const resolved = JSON.parse((await call('resolve_comment', { sketch: created.id, comment: comment.comment.id })).content[0].text);
     assert.strictEqual(resolved.comment.status, 'resolved');

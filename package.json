@@ -5,7 +5,7 @@
     "start": "node bin/imagination serve",
     "test": "node --test test/*.test.js"
   },
-  "license": "UNLICENSED",
+  "license": "MIT",
   "description": "Local sketchpad Claude can read, edit and comment on over MCP, with versions",
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",

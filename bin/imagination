@@ -78,6 +78,7 @@ async function mcpBridge() {
   const out = (msg) => process.stdout.write(JSON.stringify(msg) + '\n');
   const rl = readline.createInterface({ input: process.stdin });
   let ready = null;
+  let clientInfo = null;
   rl.on('line', async (line) => {
     if (!line.trim()) return;
     let msg;
@@ -86,12 +87,13 @@ async function mcpBridge() {
     } catch {
       return out({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } });
     }
+    if (msg && msg.method === 'initialize' && msg.params && msg.params.clientInfo) clientInfo = msg.params.clientInfo;
     try {
       ready = ready || ensureHub();
       await ready;
       const res = await fetch(`${BASE}/mcp`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', Authorization: `Bearer ${token}` },
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', Authorization: `Bearer ${token}`, 'X-Imagination-Agent': require('../lib/mcp').agentFromClient(clientInfo) },
         body: line,
       });
       const body = await res.text();
@@ -142,7 +144,7 @@ async function main() {
     case 'claude-config':
       console.log(`claude mcp add --scope user imagination -- ${process.execPath} ${__filename} mcp`);
       console.log('\nOr over HTTP, with the hub already running:');
-      console.log(`claude mcp add --scope user --transport http imagination ${BASE}/mcp --header "Authorization: Bearer $(cat ${path.join(ROOT, 'token')})"`);
+      console.log(`claude mcp add --scope user --transport http imagination ${BASE}/mcp?agent=claude --header "Authorization: Bearer $(cat ${path.join(ROOT, 'token')})"`);
       break;
     case 'service':
       if (args[0] === 'install') {

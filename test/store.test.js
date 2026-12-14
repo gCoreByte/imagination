@@ -75,7 +75,7 @@ test('versions: commit, Claude edits save the user draft first, restore', () => 
   assert.deepStrictEqual(store.commit(id, {}), { n: 1, created: false });
 
   store.applyDraftOps(id, [{ op: 'add', element: { id: 'u2', type: 'ellipse' } }]);
-  const result = store.editAsClaude(id, [{ op: 'add', element: { type: 'text', text: 'from Claude' } }], 'add caption');
+  const result = store.editAsAgent(id, [{ op: 'add', element: { type: 'text', text: 'from Claude' } }], 'add caption');
   assert.strictEqual(result.savedUserDraftAs, 2);
   assert.strictEqual(result.n, 3);
   const added = store.version(id, 3).elements.find((e) => e.type === 'text');
@@ -83,7 +83,7 @@ test('versions: commit, Claude edits save the user draft first, restore', () => 
   assert.strictEqual(store.version(id, 3).author, 'claude');
   assert.strictEqual(store.version(id, 2).elements.length, 2);
 
-  assert.throws(() => store.editAsClaude(id, [{ op: 'delete', id: 'nope' }], 'x'), /No changes made/);
+  assert.throws(() => store.editAsAgent(id, [{ op: 'delete', id: 'nope' }], 'x'), /No changes made/);
   assert.strictEqual(store.meta(id).head, 3);
 
   store.restore(id, 1, 'you');
@@ -150,4 +150,14 @@ test('resolve finds sketches by id or title', () => {
   assert.strictEqual(store.resolve('checkout'), id);
   assert.strictEqual(store.resolve(id), id);
   assert.throws(() => store.resolve('missing'), /No sketch/);
+});
+
+test('agent names come from the environment or the MCP client', () => {
+  const { agentFromClient } = require('../lib/mcp');
+  assert.strictEqual(agentFromClient({ name: 'claude-code' }, {}), 'claude');
+  assert.strictEqual(agentFromClient({ name: 'codex-mcp-client' }, {}), 'codex');
+  assert.strictEqual(agentFromClient({ name: 'my-llm' }, {}), 'my-llm');
+  assert.strictEqual(agentFromClient(undefined, {}), 'agent');
+  assert.strictEqual(agentFromClient({ name: 'claude-code' }, { REDLINE_AGENT: 'qwen' }), 'qwen');
+  assert.strictEqual(agentFromClient({ name: 'reviewer' }, {}), 'agent');
 });
