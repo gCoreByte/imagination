@@ -154,8 +154,18 @@
         } else if (op.op === 'reorder') {
           if (at < 0) throw new Error(`No element with id ${op.id}`);
           const [el] = list.splice(at, 1);
-          if (op.to === 'back') list.unshift(el);
-          else list.push(el);
+          if (Number.isInteger(op.index)) {
+            const target = Math.max(0, Math.min(list.length, op.index));
+            list.splice(target, 0, el);
+          } else if (op.to === 'back') {
+            list.unshift(el);
+          } else if (op.to === 'forward') {
+            list.splice(Math.min(list.length, at + 1), 0, el);
+          } else if (op.to === 'backward') {
+            list.splice(Math.max(0, at - 1), 0, el);
+          } else {
+            list.push(el);
+          }
           touched.push(op.id);
         } else {
           throw new Error(`Unknown op "${op.op}". Use add, update, move, delete or reorder`);

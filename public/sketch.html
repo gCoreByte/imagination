@@ -39,9 +39,10 @@
         <button data-tool="hand" title="Pan (H, or hold Space)">✋<span>Pan</span></button>
       </div>
       <div class="tool-group">
+        <button id="snap-toggle" title="Snap to grid (G)">⊞<span>Snap</span></button>
+        <button id="zoom-fit" title="Fit to screen (⌘0)">⤢<span>Fit</span></button>
         <button id="undo" title="Undo (⌘Z)">↶<span>Undo</span></button>
         <button id="redo" title="Redo (⇧⌘Z)">↷<span>Redo</span></button>
-        <button id="zoom-fit" title="Fit to screen (⌘0)">⤢<span>Fit</span></button>
       </div>
     </nav>
 
@@ -71,6 +72,7 @@
           <button type="submit" class="primary">Add comment</button>
         </div>
       </form>
+      <div id="context-menu" class="context-menu" hidden role="menu"></div>
       <div class="zoom-label" id="zoom-label"></div>
     </main>
 

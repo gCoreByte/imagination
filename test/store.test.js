@@ -182,3 +182,16 @@ test('typography, fill/stroke styles, roughness, radius and opacity normalize, r
   const diff = shared.diffElements([box], updated);
   assert.deepStrictEqual(diff.changed[0].fields.sort(), ['fontFamily', 'radius']);
 });
+
+test('reorder supports forward, backward, front, back and exact index', () => {
+  const base = shared.applyOps([], ['a', 'b', 'c', 'd'].map((id) => ({ op: 'add', element: { id, type: 'rect' } }))).elements;
+  const ids = (list) => list.map((e) => e.id);
+  const f = shared.applyOps(base, [{ op: 'reorder', id: 'b', to: 'forward' }]).elements;
+  assert.deepStrictEqual(ids(f), ['a', 'c', 'b', 'd']);
+  const bk = shared.applyOps(f, [{ op: 'reorder', id: 'b', to: 'backward' }]).elements;
+  assert.deepStrictEqual(ids(bk), ['a', 'b', 'c', 'd']);
+  const front = shared.applyOps(bk, [{ op: 'reorder', id: 'b', to: 'front' }]).elements;
+  assert.deepStrictEqual(ids(front), ['a', 'c', 'd', 'b']);
+  const restored = shared.applyOps(front, [{ op: 'reorder', id: 'b', index: 1 }]).elements;
+  assert.deepStrictEqual(ids(restored), ['a', 'b', 'c', 'd']);
+});

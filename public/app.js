@@ -54,6 +54,7 @@
     textAlign: 'left',
     recentColors: [],
     inspectorOpen: true,
+    snapGrid: false,
     selection: new Set(),
     view: { x: -100, y: -100, zoom: 1 },
     showResolved: false,
@@ -159,7 +160,7 @@
       for (const key of Object.keys(op.set)) set[key] = el[key] === undefined ? null : el[key];
       return { op: 'update', id: op.id, set };
     }
-    if (op.op === 'reorder') return { op: 'reorder', id: op.id, to: index === 0 ? 'back' : 'front' };
+    if (op.op === 'reorder') return { op: 'reorder', id: op.id, index };
     return null;
   }
 
@@ -253,6 +254,9 @@
     if (gesture.kind === 'resize' && gesture.preview) {
       return elements.map((e) => (e.id === gesture.id ? gesture.preview : e));
     }
+    if (gesture.kind === 'point' && gesture.preview) {
+      return elements.map((e) => (e.id === gesture.id ? gesture.preview : e));
+    }
     if (gesture.kind === 'erase') return elements.filter((e) => !gesture.hits.has(e.id));
     return elements;
   }
@@ -305,6 +309,21 @@
     return `<rect class="${cls}" x="${b.x}" y="${b.y}" width="${Math.max(b.w, 1)}" height="${Math.max(b.h, 1)}"/>`;
   }
 
+  function boxHandles(el) {
+    const mx = el.x + el.w / 2;
+    const my = el.y + el.h / 2;
+    return [
+      { kind: 'nw', x: el.x, y: el.y },
+      { kind: 'n', x: mx, y: el.y },
+      { kind: 'ne', x: el.x + el.w, y: el.y },
+      { kind: 'e', x: el.x + el.w, y: my },
+      { kind: 'se', x: el.x + el.w, y: el.y + el.h },
+      { kind: 's', x: mx, y: el.y + el.h },
+      { kind: 'sw', x: el.x, y: el.y + el.h },
+      { kind: 'w', x: el.x, y: my },
+    ];
+  }
+
   function renderOverlay(elements) {
     const parts = [];
     const pad = 5 / state.view.zoom;
@@ -315,8 +334,23 @@
     }
     const single = state.selection.size === 1 && elements.find((e) => state.selection.has(e.id));
     if (single && (single.type === 'rect' || single.type === 'ellipse')) {
-      const r = 6 / state.view.zoom;
-      parts.push(`<rect class="sel-handle" x="${single.x + single.w - r}" y="${single.y + single.h - r}" width="${r * 2}" height="${r * 2}"/>`);
+      const r = 4.5 / state.view.zoom;
+      for (const hd of boxHandles(single)) {
+        parts.push(`<rect class="sel-handle h-${hd.kind}" x="${hd.x - r}" y="${hd.y - r}" width="${r * 2}" height="${r * 2}"/>`);
+      }
+    } else if (single && (single.type === 'line' || single.type === 'arrow') && single.points && single.points.length >= 2) {
+      const r = 5 / state.view.zoom;
+      const ends = [0, single.points.length - 1];
+      for (const idx of ends) {
+        const [px, py] = single.points[idx];
+        parts.push(`<circle class="sel-handle h-pt" cx="${px}" cy="${py}" r="${r}"/>`);
+      }
+    }
+    if (gesture && gesture.guides) {
+      for (const g of gesture.guides) {
+        if (g.axis === 'x') parts.push(`<line class="snap-guide" x1="${g.pos}" y1="${g.min}" x2="${g.pos}" y2="${g.max}"/>`);
+        else parts.push(`<line class="snap-guide" x1="${g.min}" y1="${g.pos}" x2="${g.max}" y2="${g.pos}"/>`);
+      }
     }
     if (gesture && gesture.draft) parts.push(renderer.element(gesture.draft, { opacity: 0.85 }));
     if (gesture && gesture.kind === 'marquee') parts.push(rectSvg(normRect(gesture.start, gesture.end), 'marquee'));
@@ -359,6 +393,7 @@
 
   function renderTools() {
     for (const btn of document.querySelectorAll('[data-tool]')) btn.classList.toggle('active', btn.dataset.tool === state.tool);
+    if ($('snap-toggle')) $('snap-toggle').classList.toggle('active', state.snapGrid);
     svg.dataset.tool = spaceHeld ? 'hand' : state.tool;
   }
 
@@ -378,6 +413,10 @@
 
   function buildToolbar() {
     for (const btn of document.querySelectorAll('[data-tool]')) btn.addEventListener('click', () => setTool(btn.dataset.tool));
+    $('snap-toggle').addEventListener('click', () => {
+      state.snapGrid = !state.snapGrid;
+      renderTools();
+    });
     $('undo').addEventListener('click', undo);
     $('redo').addEventListener('click', redo);
     $('zoom-fit').addEventListener('click', () => fit());
@@ -680,13 +719,74 @@
         children.push(h('label', { class: 'field' }, h('span', { text: el.type === 'text' ? 'Text' : 'Caption' }), text));
       }
     }
+    if (els.length >= 2) {
+      children.push(h('div', { class: 'prop-group' },
+        h('div', { class: 'prop-label' }, h('span', { text: 'Align' })),
+        h('div', { class: 'prop-row' },
+          h('button', { type: 'button', class: 'small', title: 'Align left', text: '⫷ L', onclick: () => alignSelection('left') }),
+          h('button', { type: 'button', class: 'small', title: 'Align center horizontally', text: '⫶ C', onclick: () => alignSelection('centerX') }),
+          h('button', { type: 'button', class: 'small', title: 'Align right', text: '⫸ R', onclick: () => alignSelection('right') }),
+          h('button', { type: 'button', class: 'small', title: 'Align top', text: '⊤ T', onclick: () => alignSelection('top') }),
+          h('button', { type: 'button', class: 'small', title: 'Align middle vertically', text: '⋯ M', onclick: () => alignSelection('centerY') }),
+          h('button', { type: 'button', class: 'small', title: 'Align bottom', text: '⊥ B', onclick: () => alignSelection('bottom') })),
+        els.length >= 3 ? h('div', { class: 'prop-row' },
+          h('button', { type: 'button', class: 'small', text: 'Distribute H', onclick: () => distributeSelection('x') }),
+          h('button', { type: 'button', class: 'small', text: 'Distribute V', onclick: () => distributeSelection('y') })) : null));
+    }
     if (els.length) {
-      children.push(h('div', { class: 'row' },
-        h('button', { class: 'small', text: 'Bring to front', onclick: () => change(selectedElements().map((e) => ({ op: 'reorder', id: e.id, to: 'front' }))) }),
-        h('button', { class: 'small', text: 'Send to back', onclick: () => change(selectedElements().map((e) => ({ op: 'reorder', id: e.id, to: 'back' }))) }),
-        h('button', { class: 'small danger', text: 'Delete', onclick: deleteSelection })));
+      children.push(h('div', { class: 'prop-group' },
+        h('div', { class: 'prop-label' }, h('span', { text: 'Order' })),
+        h('div', { class: 'prop-row' },
+          h('button', { type: 'button', class: 'small', title: 'Bring to front', text: 'Front', onclick: () => change(selectedElements().map((e) => ({ op: 'reorder', id: e.id, to: 'front' }))) }),
+          h('button', { type: 'button', class: 'small', title: 'Bring forward', text: 'Forward', onclick: () => change(selectedElements().slice().reverse().map((e) => ({ op: 'reorder', id: e.id, to: 'forward' }))) }),
+          h('button', { type: 'button', class: 'small', title: 'Send backward', text: 'Back 1', onclick: () => change(selectedElements().map((e) => ({ op: 'reorder', id: e.id, to: 'backward' }))) }),
+          h('button', { type: 'button', class: 'small', title: 'Send to back', text: 'Back', onclick: () => change(selectedElements().slice().reverse().map((e) => ({ op: 'reorder', id: e.id, to: 'back' }))) }),
+          h('button', { type: 'button', class: 'small danger', text: 'Delete', onclick: deleteSelection }))));
     }
     panel.replaceChildren(...children);
+  }
+
+  function alignSelection(mode) {
+    const els = selectedElements();
+    if (els.length < 2) return;
+    const boxes = els.map((e) => ({ el: e, b: S.bbox(e) }));
+    const union = S.unionBBox(boxes.map((x) => x.b));
+    const ops = [];
+    for (const { el, b } of boxes) {
+      let dx = 0;
+      let dy = 0;
+      if (mode === 'left') dx = union.x - b.x;
+      else if (mode === 'right') dx = (union.x + union.w) - (b.x + b.w);
+      else if (mode === 'centerX') dx = (union.x + union.w / 2) - (b.x + b.w / 2);
+      else if (mode === 'top') dy = union.y - b.y;
+      else if (mode === 'bottom') dy = (union.y + union.h) - (b.y + b.h);
+      else if (mode === 'centerY') dy = (union.y + union.h / 2) - (b.y + b.h / 2);
+      dx = Math.round(dx * 10) / 10;
+      dy = Math.round(dy * 10) / 10;
+      if (dx || dy) ops.push({ op: 'move', id: el.id, dx, dy });
+    }
+    change(ops);
+  }
+
+  function distributeSelection(axis) {
+    const els = selectedElements();
+    if (els.length < 3) return;
+    const items = els.map((el) => ({ el, b: S.bbox(el) }))
+      .sort((a, b) => (axis === 'x' ? (a.b.x + a.b.w / 2) - (b.b.x + b.b.w / 2) : (a.b.y + a.b.h / 2) - (b.b.y + b.b.h / 2)));
+    const first = items[0].b;
+    const last = items[items.length - 1].b;
+    const totalSize = items.reduce((sum, x) => sum + (axis === 'x' ? x.b.w : x.b.h), 0);
+    const span = axis === 'x' ? (last.x + last.w - first.x) : (last.y + last.h - first.y);
+    const gap = (span - totalSize) / (items.length - 1);
+    let cursor = axis === 'x' ? first.x : first.y;
+    const ops = [];
+    for (const { el, b } of items) {
+      const target = cursor;
+      const delta = Math.round((target - (axis === 'x' ? b.x : b.y)) * 10) / 10;
+      if (delta) ops.push({ op: 'move', id: el.id, dx: axis === 'x' ? delta : 0, dy: axis === 'y' ? delta : 0 });
+      cursor += (axis === 'x' ? b.w : b.h) + gap;
+    }
+    change(ops);
   }
 
   function deleteSelection() {
@@ -1037,21 +1137,301 @@
     }
   }
 
+  // ---------- snapping, clipboard & context menu ----------
+
+  const GRID_SIZE = 24;
+  const CLIP_KEY = 'imagination.clipboard';
+  let lastPointerWorld = null;
+
+  function snapCoord(v) {
+    return state.snapGrid ? Math.round(v / GRID_SIZE) * GRID_SIZE : Math.round(v);
+  }
+
+  function snapPoint(x, y) {
+    return [snapCoord(x), snapCoord(y)];
+  }
+
+  function constrainAngle(sx, sy, x, y) {
+    const dx = x - sx;
+    const dy = y - sy;
+    const dist = Math.hypot(dx, dy);
+    if (!dist) return [x, y];
+    const step = Math.PI / 12; // 15 degrees
+    const angle = Math.round(Math.atan2(dy, dx) / step) * step;
+    return [Math.round((sx + Math.cos(angle) * dist) * 10) / 10, Math.round((sy + Math.sin(angle) * dist) * 10) / 10];
+  }
+
+  function computeSmartGuides(movingBox, others, tol) {
+    const guides = [];
+    let snapDx = 0;
+    let snapDy = 0;
+    let bestX = tol;
+    let bestY = tol;
+    const mXs = [movingBox.x, movingBox.x + movingBox.w / 2, movingBox.x + movingBox.w];
+    const mYs = [movingBox.y, movingBox.y + movingBox.h / 2, movingBox.y + movingBox.h];
+    let matchX = null;
+    let matchY = null;
+    for (const other of others) {
+      const ob = S.bbox(other);
+      const oXs = [ob.x, ob.x + ob.w / 2, ob.x + ob.w];
+      const oYs = [ob.y, ob.y + ob.h / 2, ob.y + ob.h];
+      for (const mx of mXs) {
+        for (const ox of oXs) {
+          const d = ox - mx;
+          if (Math.abs(d) < bestX) {
+            bestX = Math.abs(d);
+            snapDx = d;
+            matchX = { pos: ox, min: Math.min(movingBox.y, ob.y) - 20, max: Math.max(movingBox.y + movingBox.h, ob.y + ob.h) + 20 };
+          }
+        }
+      }
+      for (const my of mYs) {
+        for (const oy of oYs) {
+          const d = oy - my;
+          if (Math.abs(d) < bestY) {
+            bestY = Math.abs(d);
+            snapDy = d;
+            matchY = { pos: oy, min: Math.min(movingBox.x, ob.x) - 20, max: Math.max(movingBox.x + movingBox.w, ob.x + ob.w) + 20 };
+          }
+        }
+      }
+    }
+    if (matchX) guides.push({ axis: 'x', ...matchX });
+    if (matchY) guides.push({ axis: 'y', ...matchY });
+    return { dx: snapDx, dy: snapDy, guides };
+  }
+
+  function writeClipboard(els) {
+    if (!els.length) return;
+    const payload = JSON.stringify({ imagination: 1, elements: els });
+    try {
+      localStorage.setItem(CLIP_KEY, payload);
+    } catch {
+      // ignore storage errors
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(payload).catch(() => {});
+    }
+  }
+
+  function copySelection() {
+    const els = selectedElements();
+    if (!els.length) return;
+    writeClipboard(els);
+    toast(`Copied ${els.length} element${els.length === 1 ? '' : 's'}`);
+  }
+
+  function cutSelection() {
+    const els = selectedElements();
+    if (!els.length) return;
+    writeClipboard(els);
+    deleteSelection();
+  }
+
+  function pasteElements(items, targetPos) {
+    if (!items || !items.length || state.mode !== 'edit') return;
+    const boxes = items.map(S.bbox);
+    const union = S.unionBBox(boxes);
+    let dx = 20;
+    let dy = 20;
+    if (targetPos && union) {
+      dx = Math.round(targetPos[0] - (union.x + union.w / 2));
+      dy = Math.round(targetPos[1] - (union.y + union.h / 2));
+    }
+    const copies = items.map((el) => S.normalizeElement(Object.assign(S.translate(el, dx, dy), { id: undefined, seed: undefined })));
+    commit(copies.map((element) => ({ op: 'add', element })), copies.map((el) => ({ op: 'delete', id: el.id })));
+    setTool('select');
+    state.selection = new Set(copies.map((e) => e.id));
+    render();
+  }
+
+  function pasteFromLocal(targetPos) {
+    try {
+      const raw = localStorage.getItem(CLIP_KEY);
+      if (!raw) return false;
+      const data = JSON.parse(raw);
+      if (data && data.imagination === 1 && Array.isArray(data.elements) && data.elements.length) {
+        pasteElements(data.elements, targetPos);
+        return true;
+      }
+    } catch {
+      return false;
+    }
+    return false;
+  }
+
+  function onPaste(evt) {
+    if (state.mode !== 'edit' || typing(evt)) return;
+    const text = evt.clipboardData && evt.clipboardData.getData('text/plain');
+    if (text) {
+      try {
+        const data = JSON.parse(text);
+        if (data && data.imagination === 1 && Array.isArray(data.elements)) {
+          evt.preventDefault();
+          pasteElements(data.elements, lastPointerWorld);
+          return;
+        }
+      } catch {
+        // plain text paste below
+      }
+      if (text.trim()) {
+        evt.preventDefault();
+        const s = size(svg);
+        const pos = lastPointerWorld || [state.view.x + s.w / state.view.zoom / 2 - 60, state.view.y + s.h / state.view.zoom / 2];
+        const el = addElement({
+          type: 'text',
+          x: Math.round(pos[0]),
+          y: Math.round(pos[1]),
+          text: text.trim().slice(0, 2000),
+          color: state.color,
+          fontSize: state.fontSize,
+          fontFamily: state.fontFamily,
+          textAlign: state.textAlign,
+          opacity: state.opacity,
+        });
+        setTool('select');
+        state.selection = new Set([el.id]);
+        render();
+        return;
+      }
+    }
+    if (pasteFromLocal(lastPointerWorld)) evt.preventDefault();
+  }
+
+  function closeContextMenu() {
+    const menu = $('context-menu');
+    if (menu) menu.hidden = true;
+  }
+
+  function openContextMenu(evt) {
+    if (state.mode !== 'edit') return;
+    evt.preventDefault();
+    const [wx, wy] = toWorld(evt, svg);
+    lastPointerWorld = [wx, wy];
+    const hit = S.topHit(state.elements, wx, wy, 4 / state.view.zoom);
+    if (hit && !state.selection.has(hit.id)) {
+      state.tool = 'select';
+      state.selection = new Set([hit.id]);
+      renderTools();
+      render();
+    }
+    const hasSel = state.selection.size > 0;
+    const item = (label, shortcut, fn, { disabled, danger } = {}) => h('button', {
+      type: 'button',
+      class: danger ? 'danger' : '',
+      disabled: Boolean(disabled),
+      onclick: () => {
+        closeContextMenu();
+        fn();
+      },
+    }, h('span', { text: label }), shortcut ? h('span', { class: 'ctx-key', text: shortcut }) : null);
+
+    const items = [];
+    if (hasSel) {
+      items.push(
+        item('Copy', '⌘C', copySelection),
+        item('Cut', '⌘X', cutSelection),
+        item('Duplicate', '⌘D', duplicateSelection),
+        h('hr'),
+        item('Bring to front', '', () => change(selectedElements().map((e) => ({ op: 'reorder', id: e.id, to: 'front' })))),
+        item('Bring forward', '', () => change(selectedElements().slice().reverse().map((e) => ({ op: 'reorder', id: e.id, to: 'forward' })))),
+        item('Send backward', '', () => change(selectedElements().map((e) => ({ op: 'reorder', id: e.id, to: 'backward' })))),
+        item('Send to back', '', () => change(selectedElements().slice().reverse().map((e) => ({ op: 'reorder', id: e.id, to: 'back' })))),
+        h('hr'),
+        item('Add comment here', 'C', () => openComment(wx, wy)),
+        item('Delete', '⌫', deleteSelection, { danger: true }),
+      );
+    } else {
+      items.push(
+        item('Paste', '⌘V', () => pasteFromLocal([wx, wy])),
+        item('Select all', '⌘A', () => {
+          setTool('select');
+          state.selection = new Set(state.elements.map((e) => e.id));
+          render();
+        }),
+        h('hr'),
+        item('Add comment here', 'C', () => openComment(wx, wy)),
+      );
+    }
+    const menu = $('context-menu');
+    menu.replaceChildren(...items);
+    menu.hidden = false;
+    const st = stage.getBoundingClientRect();
+    const left = Math.min(evt.clientX - st.left, stage.clientWidth - menu.offsetWidth - 8);
+    const top = Math.min(evt.clientY - st.top, stage.clientHeight - menu.offsetHeight - 8);
+    menu.style.left = `${Math.max(8, left)}px`;
+    menu.style.top = `${Math.max(8, top)}px`;
+  }
+
+  function duplicateSelection() {
+    if (!state.selection.size) return;
+    const copies = selectedElements().map((el) => S.normalizeElement(Object.assign(S.translate(el, 20, 20), { id: undefined, seed: undefined })));
+    commit(copies.map((element) => ({ op: 'add', element })), copies.map((el) => ({ op: 'delete', id: el.id })));
+    state.selection = new Set(copies.map((e) => e.id));
+    render();
+  }
+
   // ---------- pointer interaction ----------
 
   function handleAt(x, y) {
     if (state.selection.size !== 1) return null;
     const el = state.elements.find((e) => state.selection.has(e.id));
-    if (!el || (el.type !== 'rect' && el.type !== 'ellipse')) return null;
-    const r = 9 / state.view.zoom;
-    return Math.abs(x - (el.x + el.w)) <= r && Math.abs(y - (el.y + el.h)) <= r ? el : null;
+    if (!el) return null;
+    const r = 8 / state.view.zoom;
+    if (el.type === 'rect' || el.type === 'ellipse') {
+      for (const hd of boxHandles(el)) {
+        if (Math.abs(x - hd.x) <= r && Math.abs(y - hd.y) <= r) return { mode: 'box', el, handle: hd.kind };
+      }
+    } else if ((el.type === 'line' || el.type === 'arrow') && el.points && el.points.length >= 2) {
+      const ends = [0, el.points.length - 1];
+      for (const idx of ends) {
+        const [px, py] = el.points[idx];
+        if (Math.hypot(x - px, y - py) <= r) return { mode: 'point', el, index: idx };
+      }
+    }
+    return null;
+  }
+
+  function resizeBox(el, handle, x, y, keepRatio) {
+    let x1 = el.x;
+    let y1 = el.y;
+    let x2 = el.x + el.w;
+    let y2 = el.y + el.h;
+    const sx = state.snapGrid ? snapCoord(x) : Math.round(x);
+    const sy = state.snapGrid ? snapCoord(y) : Math.round(y);
+    if (handle.includes('w')) x1 = sx;
+    if (handle.includes('e')) x2 = sx;
+    if (handle.includes('n')) y1 = sy;
+    if (handle.includes('s')) y2 = sy;
+    if (keepRatio && handle.length === 2) {
+      const ratio = el.h ? el.w / el.h : 1;
+      const ax = handle.includes('w') ? x2 : x1;
+      const ay = handle.includes('n') ? y2 : y1;
+      const rawW = Math.abs(sx - ax);
+      const rawH = Math.abs(sy - ay);
+      const sideH = Math.max(10, rawW / ratio > rawH ? rawW / ratio : rawH);
+      const sideW = Math.max(10, sideH * ratio);
+      const signX = sx >= ax ? 1 : -1;
+      const signY = sy >= ay ? 1 : -1;
+      x1 = Math.min(ax, ax + signX * sideW);
+      x2 = Math.max(ax, ax + signX * sideW);
+      y1 = Math.min(ay, ay + signY * sideH);
+      y2 = Math.max(ay, ay + signY * sideH);
+    }
+    let nx = Math.min(x1, x2);
+    let ny = Math.min(y1, y2);
+    let nw = Math.max(10, Math.round(Math.abs(x2 - x1)));
+    let nh = Math.max(10, Math.round(Math.abs(y2 - y1)));
+    return Object.assign({}, el, { x: Math.round(nx), y: Math.round(ny), w: nw, h: nh });
   }
 
   function onPointerDown(evt) {
+    closeContextMenu();
     if (evt.button === 2) return;
     if (textEdit) finishText(true);
     const target = evt.currentTarget;
     const [x, y] = toWorld(evt, target);
+    lastPointerWorld = [x, y];
     const pin = evt.target.closest && evt.target.closest('[data-comment]');
     if (pin && pin.dataset.comment !== 'new' && state.mode === 'edit' && state.tool !== 'hand' && !spaceHeld) {
       focusComment(pin.dataset.comment, false);
@@ -1065,7 +1445,11 @@
     } else if (tool === 'select') {
       const handle = handleAt(x, y);
       if (handle) {
-        gesture = { kind: 'resize', id: handle.id, el: handle, start: [x, y] };
+        if (handle.mode === 'box') {
+          gesture = { kind: 'resize', id: handle.el.id, el: handle.el, handle: handle.handle, start: [x, y] };
+        } else {
+          gesture = { kind: 'point', id: handle.el.id, el: handle.el, index: handle.index, start: [x, y] };
+        }
         return;
       }
       const hit = S.topHit(state.elements, x, y, tolerance);
@@ -1076,7 +1460,8 @@
         } else if (!state.selection.has(hit.id)) {
           state.selection = new Set([hit.id]);
         }
-        gesture = { kind: 'move', start: [x, y], dx: 0, dy: 0 };
+        const moveBox = S.unionBBox(selectedElements().map(S.bbox));
+        gesture = { kind: 'move', start: [x, y], dx: 0, dy: 0, baseBox: moveBox, guides: [] };
       } else {
         if (!evt.shiftKey) state.selection.clear();
         gesture = { kind: 'marquee', start: [x, y], end: [x, y], additive: evt.shiftKey };
@@ -1084,15 +1469,17 @@
     } else if (tool === 'pen') {
       gesture = { kind: 'draw', draft: { id: 'draft', type: 'freehand', points: [[x, y], [x, y]], color: state.color, strokeWidth: state.width, strokeStyle: state.strokeStyle, opacity: state.opacity, seed: 1 } };
     } else if (tool === 'rect' || tool === 'ellipse') {
-      gesture = { kind: 'shape', start: [x, y], draft: null, type: tool };
+      const start = state.snapGrid ? snapPoint(x, y) : [x, y];
+      gesture = { kind: 'shape', start, draft: null, type: tool };
     } else if (tool === 'line' || tool === 'arrow') {
-      gesture = { kind: 'shape', start: [x, y], draft: null, type: tool };
+      const start = state.snapGrid ? snapPoint(x, y) : [x, y];
+      gesture = { kind: 'shape', start, draft: null, type: tool };
     } else if (tool === 'text') {
       const hit = S.topHit(state.elements, x, y, tolerance);
       target.releasePointerCapture(evt.pointerId);
       evt.preventDefault();
       if (hit && ['text', 'rect', 'ellipse'].includes(hit.type)) openText(x, y, hit);
-      else openText(x, y, null);
+      else openText(snapCoord(x), snapCoord(y), null);
       return;
     } else if (tool === 'comment') {
       target.releasePointerCapture(evt.pointerId);
@@ -1108,8 +1495,10 @@
   }
 
   function onPointerMove(evt) {
+    const [rawX, rawY] = toWorld(evt, evt.currentTarget);
+    lastPointerWorld = [rawX, rawY];
     if (!gesture) return;
-    const [x, y] = toWorld(evt, evt.currentTarget);
+    const [x, y] = [rawX, rawY];
     if (gesture.kind === 'pan') {
       state.view.x = gesture.vx - (evt.clientX - gesture.cx) / state.view.zoom;
       state.view.y = gesture.vy - (evt.clientY - gesture.cy) / state.view.zoom;
@@ -1125,14 +1514,21 @@
     }
     if (gesture.kind === 'shape') {
       const [sx, sy] = gesture.start;
+      let ex = state.snapGrid ? snapCoord(x) : x;
+      let ey = state.snapGrid ? snapCoord(y) : y;
       if (gesture.type === 'rect' || gesture.type === 'ellipse') {
+        if (evt.shiftKey) {
+          const side = Math.max(Math.abs(ex - sx), Math.abs(ey - sy));
+          ex = sx + (ex >= sx ? side : -side);
+          ey = sy + (ey >= sy ? side : -side);
+        }
         gesture.draft = {
           id: 'draft',
           type: gesture.type,
-          x: Math.min(sx, x),
-          y: Math.min(sy, y),
-          w: Math.abs(x - sx),
-          h: Math.abs(y - sy),
+          x: Math.min(sx, ex),
+          y: Math.min(sy, ey),
+          w: Math.abs(ex - sx),
+          h: Math.abs(ey - sy),
           color: state.color,
           strokeWidth: state.width,
           strokeStyle: state.strokeStyle,
@@ -1144,10 +1540,11 @@
           seed: gesture.seed || (gesture.seed = S.newSeed()),
         };
       } else {
+        if (evt.shiftKey) [ex, ey] = constrainAngle(sx, sy, ex, ey);
         gesture.draft = {
           id: 'draft',
           type: gesture.type,
-          points: [[sx, sy], [x, y]],
+          points: [[sx, sy], [ex, ey]],
           color: state.color,
           strokeWidth: state.width,
           strokeStyle: state.strokeStyle,
@@ -1160,14 +1557,44 @@
       return;
     }
     if (gesture.kind === 'move') {
-      gesture.dx = Math.round(x - gesture.start[0]);
-      gesture.dy = Math.round(y - gesture.start[1]);
+      let dx = Math.round(x - gesture.start[0]);
+      let dy = Math.round(y - gesture.start[1]);
+      if (evt.shiftKey) {
+        if (Math.abs(dx) >= Math.abs(dy)) dy = 0;
+        else dx = 0;
+      }
+      gesture.guides = [];
+      if (state.snapGrid && gesture.baseBox) {
+        dx = snapCoord(gesture.baseBox.x + dx) - gesture.baseBox.x;
+        dy = snapCoord(gesture.baseBox.y + dy) - gesture.baseBox.y;
+      } else if (!evt.altKey && gesture.baseBox) {
+        const moved = { x: gesture.baseBox.x + dx, y: gesture.baseBox.y + dy, w: gesture.baseBox.w, h: gesture.baseBox.h };
+        const others = state.elements.filter((e) => !state.selection.has(e.id));
+        const snap = computeSmartGuides(moved, others, 6 / state.view.zoom);
+        dx = Math.round((dx + snap.dx) * 10) / 10;
+        dy = Math.round((dy + snap.dy) * 10) / 10;
+        gesture.guides = snap.guides;
+      }
+      gesture.dx = dx;
+      gesture.dy = dy;
       render();
       return;
     }
     if (gesture.kind === 'resize') {
-      const el = gesture.el;
-      gesture.preview = Object.assign({}, el, { w: Math.max(10, Math.round(el.w + x - gesture.start[0])), h: Math.max(10, Math.round(el.h + y - gesture.start[1])) });
+      gesture.preview = resizeBox(gesture.el, gesture.handle, x, y, evt.shiftKey);
+      render();
+      return;
+    }
+    if (gesture.kind === 'point') {
+      const pts = gesture.el.points.map((p) => p.slice());
+      let px = state.snapGrid ? snapCoord(x) : Math.round(x * 10) / 10;
+      let py = state.snapGrid ? snapCoord(y) : Math.round(y * 10) / 10;
+      if (evt.shiftKey) {
+        const adj = pts[gesture.index === 0 ? 1 : pts.length - 2];
+        [px, py] = constrainAngle(adj[0], adj[1], px, py);
+      }
+      pts[gesture.index] = [px, py];
+      gesture.preview = Object.assign({}, gesture.el, { points: pts });
       render();
       return;
     }
@@ -1205,13 +1632,15 @@
     } else if (g.kind === 'move' && (g.dx || g.dy)) {
       change([...state.selection].map((id) => ({ op: 'move', id, dx: g.dx, dy: g.dy })));
     } else if (g.kind === 'resize' && g.preview) {
-      change([{ op: 'update', id: g.id, set: { w: g.preview.w, h: g.preview.h } }]);
+      change([{ op: 'update', id: g.id, set: { x: g.preview.x, y: g.preview.y, w: g.preview.w, h: g.preview.h } }]);
+    } else if (g.kind === 'point' && g.preview) {
+      change([{ op: 'update', id: g.id, set: { points: g.preview.points } }]);
     } else if (g.kind === 'marquee') {
       const box = normRect(g.start, g.end);
       if (box.w > 2 || box.h > 2) {
         for (const el of state.elements) {
           const b = S.bbox(el);
-          if (b.x >= box.x && b.y >= box.y && b.x + b.w <= box.x + box.w && b.y + b.h <= box.y + box.h) state.selection.add(el.id);
+          if (!(b.x + b.w < box.x || b.x > box.x + box.w || b.y + b.h < box.y || b.y > box.y + box.h)) state.selection.add(el.id);
         }
       }
     } else if (g.kind === 'erase' && g.hits.size) {
@@ -1279,12 +1708,19 @@
       render();
       return;
     }
+    if (mod && evt.key.toLowerCase() === 'c' && state.selection.size) {
+      evt.preventDefault();
+      copySelection();
+      return;
+    }
+    if (mod && evt.key.toLowerCase() === 'x' && state.selection.size && state.mode === 'edit') {
+      evt.preventDefault();
+      cutSelection();
+      return;
+    }
     if (mod && evt.key.toLowerCase() === 'd' && state.selection.size) {
       evt.preventDefault();
-      const copies = selectedElements().map((el) => S.normalizeElement(Object.assign(S.translate(el, 20, 20), { id: undefined, seed: undefined })));
-      commit(copies.map((element) => ({ op: 'add', element })), copies.map((el) => ({ op: 'delete', id: el.id })));
-      state.selection = new Set(copies.map((e) => e.id));
-      render();
+      duplicateSelection();
       return;
     }
     if (mod) return;
@@ -1297,6 +1733,7 @@
       return;
     }
     if (evt.key === 'Escape') {
+      closeContextMenu();
       if (!$('agent-panel').hidden) {
         closeAgent();
         return;
@@ -1328,6 +1765,11 @@
       return;
     }
     const key = evt.key.toLowerCase();
+    if (key === 'g') {
+      state.snapGrid = !state.snapGrid;
+      renderTools();
+      return;
+    }
     if (key === 'f') {
       state.fill = state.fill ? null : FILL_COLORS[4];
       restyleSelection({ fill: state.fill });
@@ -1615,9 +2057,14 @@
       target.addEventListener('wheel', onWheel, { passive: false });
     }
     svg.addEventListener('dblclick', onDoubleClick);
+    svg.addEventListener('contextmenu', openContextMenu);
     svg.addEventListener('mousedown', (evt) => {
       if (textEdit || commentDraft) evt.preventDefault();
     });
+    window.addEventListener('pointerdown', (evt) => {
+      if (!evt.target.closest || !evt.target.closest('#context-menu')) closeContextMenu();
+    });
+    window.addEventListener('paste', onPaste);
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
     window.addEventListener('resize', () => render());
