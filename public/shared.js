@@ -7,10 +7,26 @@
   const TYPES = ['freehand', 'rect', 'ellipse', 'line', 'arrow', 'text'];
   const POINT_TYPES = new Set(['freehand', 'line', 'arrow']);
   const BOX_TYPES = new Set(['rect', 'ellipse']);
-  const FONT = "'Chalkboard SE', 'Comic Sans MS', 'Marker Felt', sans-serif";
+  const FONTS = {
+    hand: "'Chalkboard SE', 'Comic Sans MS', 'Marker Felt', cursive, sans-serif",
+    sans: "'Helvetica Neue', -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif",
+    mono: "Menlo, Consolas, 'SFMono-Regular', ui-monospace, monospace",
+    serif: "Georgia, 'Times New Roman', serif",
+  };
+  const FONT_NAMES = Object.keys(FONTS);
+  const DEFAULT_FONT = 'hand';
+  const FONT = FONTS.hand;
+  const TEXT_ALIGNS = ['left', 'center', 'right'];
+  const STROKE_STYLES = ['solid', 'dashed', 'dotted'];
+  const FILL_STYLES = ['hachure', 'solid', 'cross-hatch', 'dots'];
   const DEFAULT_COLOR = '#1e1e1e';
   const COMMENT_COLOR = '#dc2626';
-  const ELEMENT_KEYS = ['id', 'type', 'x', 'y', 'w', 'h', 'points', 'text', 'fontSize', 'color', 'fill', 'strokeWidth', 'label', 'seed'];
+  const ELEMENT_KEYS = [
+    'id', 'type', 'x', 'y', 'w', 'h', 'points', 'text',
+    'fontSize', 'fontFamily', 'textAlign',
+    'color', 'fill', 'fillStyle', 'strokeWidth', 'strokeStyle',
+    'opacity', 'roughness', 'radius', 'label', 'seed',
+  ];
 
   function newId(prefix) {
     const rand = Math.random().toString(36).slice(2, 8);
@@ -56,10 +72,41 @@
     } else if (BOX_TYPES.has(el.type) && input.text != null && String(input.text) !== '') {
       el.text = String(input.text);
     }
-    if (el.type === 'text' || el.text) el.fontSize = Math.max(6, Math.min(200, num(input.fontSize, el.type === 'text' ? 20 : 16)));
+    if (el.type === 'text' || el.text) {
+      el.fontSize = Math.max(6, Math.min(200, Math.round(num(input.fontSize, el.type === 'text' ? 20 : 16))));
+      if (typeof input.fontFamily === 'string' && FONT_NAMES.includes(input.fontFamily) && input.fontFamily !== DEFAULT_FONT) {
+        el.fontFamily = input.fontFamily;
+      }
+      const defaultAlign = el.type === 'text' ? 'left' : 'center';
+      if (typeof input.textAlign === 'string' && TEXT_ALIGNS.includes(input.textAlign) && input.textAlign !== defaultAlign) {
+        el.textAlign = input.textAlign;
+      }
+    }
     el.color = typeof input.color === 'string' && /^#[0-9a-f]{3,8}$/i.test(input.color) ? input.color : DEFAULT_COLOR;
-    if (BOX_TYPES.has(el.type) && typeof input.fill === 'string' && /^#[0-9a-f]{3,8}$/i.test(input.fill)) el.fill = input.fill;
-    if (el.type !== 'text') el.strokeWidth = Math.max(0.5, Math.min(20, num(input.strokeWidth, 2)));
+    if (BOX_TYPES.has(el.type) && typeof input.fill === 'string' && /^#[0-9a-f]{3,8}$/i.test(input.fill)) {
+      el.fill = input.fill;
+      if (typeof input.fillStyle === 'string' && FILL_STYLES.includes(input.fillStyle) && input.fillStyle !== 'hachure') {
+        el.fillStyle = input.fillStyle;
+      }
+    }
+    if (el.type !== 'text') {
+      el.strokeWidth = Math.max(0.5, Math.min(32, num(input.strokeWidth, 2)));
+      if (typeof input.strokeStyle === 'string' && STROKE_STYLES.includes(input.strokeStyle) && input.strokeStyle !== 'solid') {
+        el.strokeStyle = input.strokeStyle;
+      }
+      if (el.type !== 'freehand' && input.roughness != null && input.roughness !== '') {
+        const r = Math.max(0, Math.min(3, round(num(input.roughness, 1.1))));
+        if (r !== 1.1) el.roughness = r;
+      }
+    }
+    if (el.type === 'rect' && input.radius != null && input.radius !== '') {
+      const rad = Math.max(0, Math.min(80, Math.round(num(input.radius, 0))));
+      if (rad > 0) el.radius = rad;
+    }
+    if (input.opacity != null && input.opacity !== '') {
+      const op = Math.max(0.05, Math.min(1, Math.round(num(input.opacity, 1) * 100) / 100));
+      if (op < 1) el.opacity = op;
+    }
     if (typeof input.label === 'string' && input.label.trim()) el.label = input.label.trim().slice(0, 200);
     el.seed = Number.isInteger(input.seed) && input.seed > 0 ? input.seed : newSeed();
     return el;
@@ -131,7 +178,8 @@
     if (el.type === 'text') {
       const lines = String(el.text).split('\n');
       const longest = Math.max.apply(null, lines.map((l) => l.length));
-      return { x: el.x, y: el.y, w: Math.max(10, longest * el.fontSize * 0.58), h: lines.length * el.fontSize * 1.25 };
+      const factor = { mono: 0.62, sans: 0.56, serif: 0.55, hand: 0.58 }[el.fontFamily || DEFAULT_FONT] || 0.58;
+      return { x: el.x, y: el.y, w: Math.max(10, longest * el.fontSize * factor), h: lines.length * el.fontSize * 1.25 };
     }
     return { x: el.x, y: el.y, w: el.w, h: el.h };
   }
@@ -226,58 +274,131 @@
     return d + ` L${last[0]} ${last[1]}`;
   }
 
-  function textBlock(text, cx, y, size, color, anchor) {
+  function roundedRectPath(x, y, w, h, radius) {
+    const r = round(Math.max(0, Math.min(radius || 0, w / 2, h / 2)));
+    if (!r) return `M${x} ${y} H${round(x + w)} V${round(y + h)} H${x} Z`;
+    return `M${round(x + r)} ${y} H${round(x + w - r)} A${r} ${r} 0 0 1 ${round(x + w)} ${round(y + r)} V${round(y + h - r)} A${r} ${r} 0 0 1 ${round(x + w - r)} ${round(y + h)} H${round(x + r)} A${r} ${r} 0 0 1 ${x} ${round(y + h - r)} V${round(y + r)} A${r} ${r} 0 0 1 ${round(x + r)} ${y} Z`;
+  }
+
+  function dashArray(style, width) {
+    const w = width || 2;
+    if (style === 'dashed') return [round(Math.max(6, w * 3.5)), round(Math.max(4, w * 2.5))];
+    if (style === 'dotted') return [round(Math.max(1, w * 0.9)), round(Math.max(3, w * 2.2))];
+    return null;
+  }
+
+  function strokeDashAttr(style, width) {
+    const dash = dashArray(style, width);
+    if (!dash) return '';
+    return ` stroke-dasharray="${dash.join(' ')}"${style === 'dotted' ? ' stroke-linecap="round"' : ''}`;
+  }
+
+  function fontStack(name) {
+    return FONTS[name] || FONTS[DEFAULT_FONT];
+  }
+
+  function textBlock(text, cx, y, size, color, anchor, fontFamily) {
     const lines = String(text).split('\n');
     const tspans = lines.map((line, i) => `<tspan x="${cx}" dy="${i === 0 ? 0 : round(size * 1.25)}">${escapeXml(line) || ' '}</tspan>`).join('');
-    return `<text x="${cx}" y="${y}" font-family="${escapeXml(FONT)}" font-size="${size}" fill="${color}" text-anchor="${anchor}">${tspans}</text>`;
+    return `<text x="${cx}" y="${y}" font-family="${escapeXml(fontStack(fontFamily))}" font-size="${size}" fill="${color}" text-anchor="${anchor}">${tspans}</text>`;
   }
 
   function createRenderer(rough) {
     const gen = rough.generator();
     const cache = new Map();
 
-    function roughPaths(drawable, fadeFill) {
+    function roughPaths(drawable, fadeFill, dashAttr) {
       return gen.toPaths(drawable).map((p, i) => {
         const set = drawable.sets[i];
-        const fade = fadeFill && set && set.type !== 'path' ? ' opacity="0.3"' : '';
-        return `<path d="${p.d}" stroke="${p.stroke}" stroke-width="${p.strokeWidth}" fill="${p.fill || 'none'}"${fade}/>`;
+        const isPath = !set || set.type === 'path';
+        const fade = fadeFill && !isPath ? ' opacity="0.3"' : '';
+        const dash = isPath && dashAttr ? dashAttr : '';
+        return `<path d="${p.d}" stroke="${p.stroke}" stroke-width="${p.strokeWidth}" fill="${p.fill || 'none'}"${fade}${dash}/>`;
       }).join('');
+    }
+
+    function drawArrowHead(points, stroke, sw, roughness, opts) {
+      const [tx, ty] = points[points.length - 1];
+      let i = points.length - 2;
+      while (i > 0 && Math.hypot(tx - points[i][0], ty - points[i][1]) < 4) i--;
+      const [fx, fy] = points[i];
+      const angle = Math.atan2(ty - fy, tx - fx);
+      const size = 10 + sw * 2;
+      let out = '';
+      for (const side of [-1, 1]) {
+        const a = angle + Math.PI - side * 0.45;
+        const ex = round(tx + Math.cos(a) * size);
+        const ey = round(ty + Math.sin(a) * size);
+        if (roughness === 0) out += `<line x1="${tx}" y1="${ty}" x2="${ex}" y2="${ey}" stroke="${stroke}" stroke-width="${sw}" stroke-linecap="round"/>`;
+        else out += roughPaths(gen.line(tx, ty, ex, ey, opts));
+      }
+      return out;
     }
 
     function drawElement(el, color) {
       const stroke = color || el.color;
-      const opts = { seed: el.seed, stroke: stroke, strokeWidth: el.strokeWidth, roughness: 1.1, bowing: 1 };
+      const roughness = el.roughness != null ? el.roughness : 1.1;
+      const clean = roughness === 0;
+      const dashAttr = strokeDashAttr(el.strokeStyle, el.strokeWidth);
+      const opts = { seed: el.seed, stroke: stroke, strokeWidth: el.strokeWidth, roughness, bowing: roughness > 0 ? 1 : 0 };
       if (el.fill) {
         opts.fill = color || el.fill;
-        opts.fillStyle = 'hachure';
+        opts.fillStyle = el.fillStyle || 'hachure';
         opts.hachureGap = 7;
         opts.fillWeight = 1;
       }
+      const fadeFill = Boolean(color);
       let out = '';
-      if (el.type === 'rect') out = roughPaths(gen.rectangle(el.x, el.y, el.w, el.h, opts), Boolean(color));
-      else if (el.type === 'ellipse') out = roughPaths(gen.ellipse(el.x + el.w / 2, el.y + el.h / 2, el.w, el.h, opts), Boolean(color));
-      else if (el.type === 'line') out = roughPaths(gen.linearPath(el.points, opts));
-      else if (el.type === 'arrow') {
-        out = roughPaths(gen.linearPath(el.points, opts));
-        const [tx, ty] = el.points[el.points.length - 1];
-        let i = el.points.length - 2;
-        while (i > 0 && Math.hypot(tx - el.points[i][0], ty - el.points[i][1]) < 4) i--;
-        const [fx, fy] = el.points[i];
-        const angle = Math.atan2(ty - fy, tx - fx);
-        const size = 10 + el.strokeWidth * 2;
-        for (const side of [-1, 1]) {
-          const a = angle + Math.PI - side * 0.45;
-          out += roughPaths(gen.line(tx, ty, round(tx + Math.cos(a) * size), round(ty + Math.sin(a) * size), opts));
+      if (el.type === 'rect') {
+        if (clean) {
+          const fill = el.fill ? (color || el.fill) : 'none';
+          const fillOp = fadeFill && el.fill ? ' fill-opacity="0.3"' : '';
+          const rx = el.radius ? ` rx="${Math.min(el.radius, el.w / 2, el.h / 2)}"` : '';
+          out = `<rect x="${el.x}" y="${el.y}" width="${el.w}" height="${el.h}"${rx} stroke="${stroke}" stroke-width="${el.strokeWidth}" fill="${fill}"${fillOp}${dashAttr}/>`;
+        } else if (el.radius) {
+          out = roughPaths(gen.path(roundedRectPath(el.x, el.y, el.w, el.h, el.radius), opts), fadeFill, dashAttr);
+        } else {
+          out = roughPaths(gen.rectangle(el.x, el.y, el.w, el.h, opts), fadeFill, dashAttr);
         }
+      } else if (el.type === 'ellipse') {
+        if (clean) {
+          const fill = el.fill ? (color || el.fill) : 'none';
+          const fillOp = fadeFill && el.fill ? ' fill-opacity="0.3"' : '';
+          out = `<ellipse cx="${round(el.x + el.w / 2)}" cy="${round(el.y + el.h / 2)}" rx="${round(el.w / 2)}" ry="${round(el.h / 2)}" stroke="${stroke}" stroke-width="${el.strokeWidth}" fill="${fill}"${fillOp}${dashAttr}/>`;
+        } else {
+          out = roughPaths(gen.ellipse(el.x + el.w / 2, el.y + el.h / 2, el.w, el.h, opts), fadeFill, dashAttr);
+        }
+      } else if (el.type === 'line') {
+        if (clean) {
+          const pts = el.points.map((p) => `${p[0]},${p[1]}`).join(' ');
+          out = `<polyline points="${pts}" stroke="${stroke}" stroke-width="${el.strokeWidth}" fill="none" stroke-linecap="round" stroke-linejoin="round"${dashAttr}/>`;
+        } else {
+          out = roughPaths(gen.linearPath(el.points, opts), false, dashAttr);
+        }
+      } else if (el.type === 'arrow') {
+        if (clean) {
+          const pts = el.points.map((p) => `${p[0]},${p[1]}`).join(' ');
+          out = `<polyline points="${pts}" stroke="${stroke}" stroke-width="${el.strokeWidth}" fill="none" stroke-linecap="round" stroke-linejoin="round"${dashAttr}/>`;
+        } else {
+          out = roughPaths(gen.linearPath(el.points, opts), false, dashAttr);
+        }
+        out += drawArrowHead(el.points, stroke, el.strokeWidth, roughness, opts);
       } else if (el.type === 'freehand') {
-        out = `<path d="${smoothPath(el.points)}" stroke="${stroke}" stroke-width="${el.strokeWidth + 0.5}" fill="none" stroke-linecap="round" stroke-linejoin="round"/>`;
+        out = `<path d="${smoothPath(el.points)}" stroke="${stroke}" stroke-width="${el.strokeWidth + 0.5}" fill="none" stroke-linecap="round" stroke-linejoin="round"${dashAttr}/>`;
       } else if (el.type === 'text') {
-        out = textBlock(el.text, el.x, round(el.y + el.fontSize), el.fontSize, color || el.color, 'start');
+        const align = el.textAlign || 'left';
+        const anchor = { left: 'start', center: 'middle', right: 'end' }[align] || 'start';
+        const b = bbox(el);
+        const tx = align === 'center' ? round(b.x + b.w / 2) : align === 'right' ? round(b.x + b.w) : el.x;
+        out = textBlock(el.text, tx, round(el.y + el.fontSize), el.fontSize, color || el.color, anchor, el.fontFamily);
       }
       if (el.text && el.type !== 'text') {
         const lines = el.text.split('\n').length;
         const top = round(el.y + el.h / 2 - ((lines - 1) * el.fontSize * 1.25) / 2 + el.fontSize * 0.35);
-        out += textBlock(el.text, round(el.x + el.w / 2), top, el.fontSize, color || el.color, 'middle');
+        const align = el.textAlign || 'center';
+        const anchor = { left: 'start', center: 'middle', right: 'end' }[align] || 'middle';
+        const tx = align === 'left' ? round(el.x + 12) : align === 'right' ? round(el.x + el.w - 12) : round(el.x + el.w / 2);
+        out += textBlock(el.text, tx, top, el.fontSize, color || el.color, anchor, el.fontFamily);
       }
       return out;
     }
@@ -292,7 +413,9 @@
         cache.set(key, body);
       }
       const attrs = [`data-id="${escapeXml(el.id)}"`];
-      if (o.opacity != null) attrs.push(`opacity="${o.opacity}"`);
+      const baseOp = el.opacity != null ? el.opacity : 1;
+      const effOp = o.opacity != null ? Math.round(baseOp * o.opacity * 100) / 100 : baseOp;
+      if (effOp < 1) attrs.push(`opacity="${effOp}"`);
       if (o.dashed) attrs.push('stroke-dasharray="6 5"');
       return `<g ${attrs.join(' ')}>${body}</g>`;
     }
@@ -381,7 +504,8 @@
   }
 
   return {
-    TYPES, FONT, COMMENT_COLOR, DEFAULT_COLOR,
+    TYPES, FONTS, FONT_NAMES, DEFAULT_FONT, FONT, TEXT_ALIGNS, STROKE_STYLES, FILL_STYLES,
+    COMMENT_COLOR, DEFAULT_COLOR, ELEMENT_KEYS, fontStack,
     newId, newSeed, normalizeElement, translate, applyOps, bbox, unionBBox, hitTest, topHit, topContaining,
     diffElements, diffStyle, movedGhosts, escapeXml, createRenderer, commentPosition, placeComments, describe,
   };

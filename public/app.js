@@ -8,8 +8,19 @@
   const base = `/api/sketches/${sketchId}`;
   const clientId = Math.random().toString(36).slice(2);
 
-  const COLORS = ['#1e1e1e', '#e03131', '#1971c2', '#2f9e44', '#f08c00', '#868e96'];
-  const WIDTHS = [[1.5, 'Thin'], [2.5, 'Medium'], [4.5, 'Bold']];
+  const STROKE_COLORS = [
+    '#1e1e1e', '#495057', '#868e96', '#e03131', '#e64980', '#9c36b5', '#4f46e5',
+    '#1971c2', '#0c8599', '#2f9e44', '#66a80f', '#f08c00', '#d9480f', '#8d5524',
+  ];
+  const FILL_COLORS = [
+    '#f1f3f5', '#ffe3e3', '#ffdeeb', '#f3d9fa', '#dbe4ff',
+    '#d0ebff', '#c3fae8', '#d3f9d8', '#fff3bf', '#ffe8cc',
+  ];
+  const WIDTHS = [[1.5, 'Thin'], [2.5, 'Med'], [4.5, 'Bold'], [7, 'Heavy']];
+  const FONT_LABELS = { hand: 'Hand', sans: 'Sans', mono: 'Mono', serif: 'Serif' };
+  const FONT_SIZES = [12, 16, 20, 28, 40];
+  const ROUGHNESS_PRESETS = [[0, 'Clean'], [1.1, 'Rough'], [2.2, 'Sketchy']];
+  const RADIUS_PRESETS = [[0, 'Sharp'], [10, 'Round'], [24, 'Pill']];
   const KIND_LABELS = { issue: 'Issue', suggestion: 'Suggestion', question: 'Question', nit: 'Nit' };
   const isResolved = (c) => c.status === 'resolved';
   const SHORTCUTS = { v: 'select', p: 'pen', r: 'rect', o: 'ellipse', a: 'arrow', l: 'line', t: 'text', e: 'eraser', c: 'comment', h: 'hand' };
@@ -30,9 +41,19 @@
     viewVersion: null,
     compare: null,
     tool: 'pen',
-    color: COLORS[0],
+    color: STROKE_COLORS[0],
+    fill: null,
+    fillStyle: 'hachure',
     width: 2.5,
-    fill: false,
+    strokeStyle: 'solid',
+    opacity: 1,
+    roughness: 1.1,
+    radius: 0,
+    fontFamily: S.DEFAULT_FONT,
+    fontSize: 20,
+    textAlign: 'left',
+    recentColors: [],
+    inspectorOpen: true,
     selection: new Set(),
     view: { x: -100, y: -100, zoom: 1 },
     showResolved: false,
@@ -338,9 +359,6 @@
 
   function renderTools() {
     for (const btn of document.querySelectorAll('[data-tool]')) btn.classList.toggle('active', btn.dataset.tool === state.tool);
-    for (const btn of document.querySelectorAll('[data-color]')) btn.classList.toggle('active', btn.dataset.color === state.color);
-    for (const btn of document.querySelectorAll('[data-width]')) btn.classList.toggle('active', Number(btn.dataset.width) === state.width);
-    $('fill-toggle').classList.toggle('active', state.fill);
     svg.dataset.tool = spaceHeld ? 'hand' : state.tool;
   }
 
@@ -353,33 +371,13 @@
     render();
   }
 
+  function rememberColor(hex) {
+    if (!hex || STROKE_COLORS.includes(hex) || FILL_COLORS.includes(hex)) return;
+    state.recentColors = [hex, ...state.recentColors.filter((c) => c !== hex)].slice(0, 6);
+  }
+
   function buildToolbar() {
     for (const btn of document.querySelectorAll('[data-tool]')) btn.addEventListener('click', () => setTool(btn.dataset.tool));
-    $('colors').append(...COLORS.map((color) => {
-      const btn = h('button', { 'data-color': color, title: color, class: 'swatch' });
-      btn.style.setProperty('--swatch', color);
-      btn.addEventListener('click', () => {
-        state.color = color;
-        restyleSelection({ color, fill: undefined });
-        renderTools();
-      });
-      return btn;
-    }));
-    $('widths').prepend(...WIDTHS.map(([w, label]) => {
-      const btn = h('button', { 'data-width': w, title: `${label} stroke` }, h('i', { class: 'stroke-sample' }), h('span', { text: label }));
-      btn.querySelector('i').style.height = `${w}px`;
-      btn.addEventListener('click', () => {
-        state.width = w;
-        restyleSelection({ strokeWidth: w });
-        renderTools();
-      });
-      return btn;
-    }));
-    $('fill-toggle').addEventListener('click', () => {
-      state.fill = !state.fill;
-      restyleSelection({ fill: undefined });
-      renderTools();
-    });
     $('undo').addEventListener('click', undo);
     $('redo').addEventListener('click', redo);
     $('zoom-fit').addEventListener('click', () => fit());
@@ -390,25 +388,282 @@
     const ops = [];
     for (const el of selectedElements()) {
       const set = {};
-      if (changes.color) set.color = changes.color;
-      if (changes.strokeWidth && el.type !== 'text') set.strokeWidth = changes.strokeWidth;
-      if ('fill' in changes && (el.type === 'rect' || el.type === 'ellipse')) set.fill = state.fill ? (changes.color || el.color) : null;
+      if ('color' in changes) set.color = changes.color;
+      if ('strokeWidth' in changes && el.type !== 'text') set.strokeWidth = changes.strokeWidth;
+      if ('strokeStyle' in changes && el.type !== 'text') set.strokeStyle = changes.strokeStyle === 'solid' ? null : changes.strokeStyle;
+      if ('fill' in changes && (el.type === 'rect' || el.type === 'ellipse')) {
+        set.fill = changes.fill;
+        if (changes.fill && state.fillStyle !== 'hachure' && !el.fillStyle) set.fillStyle = state.fillStyle;
+      }
+      if ('fillStyle' in changes && (el.type === 'rect' || el.type === 'ellipse')) {
+        set.fillStyle = changes.fillStyle === 'hachure' ? null : changes.fillStyle;
+        if (!el.fill) set.fill = state.fill || FILL_COLORS[4];
+      }
+      if ('opacity' in changes) set.opacity = changes.opacity >= 1 ? null : changes.opacity;
+      if ('roughness' in changes && el.type !== 'text' && el.type !== 'freehand') set.roughness = changes.roughness === 1.1 ? null : changes.roughness;
+      if ('radius' in changes && el.type === 'rect') set.radius = changes.radius > 0 ? changes.radius : null;
+      if ('fontFamily' in changes && (el.type === 'text' || el.text)) set.fontFamily = changes.fontFamily === S.DEFAULT_FONT ? null : changes.fontFamily;
+      if ('fontSize' in changes && (el.type === 'text' || el.text)) set.fontSize = changes.fontSize;
+      if ('textAlign' in changes && (el.type === 'text' || el.text)) {
+        const def = el.type === 'text' ? 'left' : 'center';
+        set.textAlign = changes.textAlign === def ? null : changes.textAlign;
+      }
       if (Object.keys(set).length) ops.push({ op: 'update', id: el.id, set });
     }
     change(ops);
   }
 
+  function activeStyle(els) {
+    const first = els.length ? els[0] : null;
+    if (!first) {
+      return {
+        color: state.color,
+        fill: state.fill,
+        fillStyle: state.fillStyle,
+        strokeWidth: state.width,
+        strokeStyle: state.strokeStyle,
+        opacity: state.opacity,
+        roughness: state.roughness,
+        radius: state.radius,
+        fontFamily: state.fontFamily,
+        fontSize: state.fontSize,
+        textAlign: state.textAlign,
+      };
+    }
+    return {
+      color: first.color || S.DEFAULT_COLOR,
+      fill: first.fill || null,
+      fillStyle: first.fillStyle || 'hachure',
+      strokeWidth: first.strokeWidth != null ? first.strokeWidth : state.width,
+      strokeStyle: first.strokeStyle || 'solid',
+      opacity: first.opacity != null ? first.opacity : 1,
+      roughness: first.roughness != null ? first.roughness : 1.1,
+      radius: first.radius || 0,
+      fontFamily: first.fontFamily || S.DEFAULT_FONT,
+      fontSize: first.fontSize != null ? first.fontSize : (first.type === 'text' ? 20 : 16),
+      textAlign: first.textAlign || (first.type === 'text' ? 'left' : 'center'),
+    };
+  }
+
+  function colorSwatchRow(colors, current, { allowNone, onPick }) {
+    const nodes = [];
+    if (allowNone) {
+      nodes.push(h('button', {
+        type: 'button',
+        class: `swatch-btn none${!current ? ' active' : ''}`,
+        title: 'No fill',
+        onclick: () => onPick(null),
+      }));
+    }
+    for (const c of colors) {
+      const btn = h('button', {
+        type: 'button',
+        class: `swatch-btn${current && current.toLowerCase() === c.toLowerCase() ? ' active' : ''}`,
+        title: c,
+        onclick: () => onPick(c),
+      });
+      btn.style.setProperty('--swatch', c);
+      nodes.push(btn);
+    }
+    const picker = h('input', { type: 'color', value: current || '#4f46e5', title: 'Custom color' });
+    picker.addEventListener('input', () => {
+      rememberColor(picker.value);
+      onPick(picker.value);
+    });
+    nodes.push(h('label', { class: 'color-picker-wrap', title: 'Custom color' }, picker));
+    return h('div', { class: 'swatch-grid' }, ...nodes);
+  }
+
   function renderSelectionPanel() {
     const panel = $('selection-panel');
-    const els = state.mode === 'edit' ? selectedElements() : [];
-    if (!els.length) {
+    if (state.mode !== 'edit') {
       panel.hidden = true;
       return;
     }
-    if (panel.contains(document.activeElement) && panel.dataset.for === els.map((e) => e.id).join(',')) return;
-    panel.dataset.for = els.map((e) => e.id).join(',');
+    const els = selectedElements();
+    const sig = els.map((e) => e.id).join(',');
+    if (panel.contains(document.activeElement) && document.activeElement.tagName !== 'BUTTON' && panel.dataset.for === sig) return;
+    panel.dataset.for = sig;
     panel.hidden = false;
-    const children = [h('h3', { text: els.length === 1 ? `Selected ${els[0].type}` : `${els.length} selected` })];
+
+    const title = !els.length ? 'Style' : els.length === 1 ? `Selected ${els[0].type}` : `${els.length} selected`;
+    const toggle = h('button', {
+      type: 'button',
+      class: 'link',
+      text: state.inspectorOpen ? 'Hide' : 'Show',
+      onclick: () => {
+        state.inspectorOpen = !state.inspectorOpen;
+        panel.dataset.for = '';
+        renderSelectionPanel();
+      },
+    });
+    const children = [h('div', { class: 'panel-head' }, h('h3', { text: title }), toggle)];
+    if (!state.inspectorOpen) {
+      panel.replaceChildren(...children);
+      return;
+    }
+
+    const cur = activeStyle(els);
+    const hasShapes = !els.length ? ['rect', 'ellipse'].includes(state.tool) : els.some((e) => e.type === 'rect' || e.type === 'ellipse');
+    const hasRect = !els.length ? state.tool === 'rect' : els.some((e) => e.type === 'rect');
+    const hasStroke = !els.length ? state.tool !== 'text' : els.some((e) => e.type !== 'text');
+    const hasRough = !els.length ? !['text', 'pen'].includes(state.tool) : els.some((e) => e.type !== 'text' && e.type !== 'freehand');
+    const hasText = !els.length ? ['text', 'rect', 'ellipse'].includes(state.tool) : els.some((e) => e.type === 'text' || e.text || e.type === 'rect' || e.type === 'ellipse');
+
+    // Stroke / text color
+    children.push(h('div', { class: 'prop-group' },
+      h('div', { class: 'prop-label' }, h('span', { text: els.length && els.every((e) => e.type === 'text') ? 'Text color' : 'Color' }), h('span', { text: cur.color })),
+      colorSwatchRow(STROKE_COLORS.concat(state.recentColors), cur.color, {
+        allowNone: false,
+        onPick: (c) => {
+          state.color = c;
+          restyleSelection({ color: c });
+          renderSelectionPanel();
+        },
+      })));
+
+    // Fill color & style
+    if (hasShapes) {
+      children.push(h('div', { class: 'prop-group' },
+        h('div', { class: 'prop-label' }, h('span', { text: 'Fill' }), h('span', { text: cur.fill || 'None' })),
+        colorSwatchRow(FILL_COLORS.concat(state.recentColors), cur.fill, {
+          allowNone: true,
+          onPick: (c) => {
+            state.fill = c;
+            restyleSelection({ fill: c });
+            renderSelectionPanel();
+          },
+        }),
+        cur.fill ? h('div', { class: 'prop-row' },
+          ...[['hachure', 'Hachure'], ['solid', 'Solid'], ['cross-hatch', 'Cross'], ['dots', 'Dots']].map(([fs, lbl]) => h('button', {
+            type: 'button',
+            class: `small${cur.fillStyle === fs ? ' active' : ''}`,
+            text: lbl,
+            onclick: () => {
+              state.fillStyle = fs;
+              restyleSelection({ fillStyle: fs });
+              renderSelectionPanel();
+            },
+          }))) : null));
+    }
+
+    // Stroke width & style
+    if (hasStroke) {
+      children.push(h('div', { class: 'prop-group' },
+        h('div', { class: 'prop-label' }, h('span', { text: 'Stroke' })),
+        h('div', { class: 'prop-row' },
+          ...WIDTHS.map(([w, lbl]) => h('button', {
+            type: 'button',
+            class: `small${cur.strokeWidth === w ? ' active' : ''}`,
+            text: lbl,
+            onclick: () => {
+              state.width = w;
+              restyleSelection({ strokeWidth: w });
+              renderSelectionPanel();
+            },
+          }))),
+        h('div', { class: 'prop-row' },
+          ...[['solid', 'Solid'], ['dashed', 'Dashed'], ['dotted', 'Dotted']].map(([st, lbl]) => h('button', {
+            type: 'button',
+            class: `small${cur.strokeStyle === st ? ' active' : ''}`,
+            text: lbl,
+            onclick: () => {
+              state.strokeStyle = st;
+              restyleSelection({ strokeStyle: st });
+              renderSelectionPanel();
+            },
+          })))));
+    }
+
+    // Roughness & corners
+    if (hasRough || hasRect) {
+      children.push(h('div', { class: 'prop-group' },
+        h('div', { class: 'prop-label' }, h('span', { text: 'Edges' })),
+        hasRough ? h('div', { class: 'prop-row' },
+          ...ROUGHNESS_PRESETS.map(([r, lbl]) => h('button', {
+            type: 'button',
+            class: `small${cur.roughness === r ? ' active' : ''}`,
+            text: lbl,
+            onclick: () => {
+              state.roughness = r;
+              restyleSelection({ roughness: r });
+              renderSelectionPanel();
+            },
+          }))) : null,
+        hasRect ? h('div', { class: 'prop-row' },
+          ...RADIUS_PRESETS.map(([rad, lbl]) => h('button', {
+            type: 'button',
+            class: `small${cur.radius === rad ? ' active' : ''}`,
+            text: lbl,
+            onclick: () => {
+              state.radius = rad;
+              restyleSelection({ radius: rad });
+              renderSelectionPanel();
+            },
+          }))) : null));
+    }
+
+    // Typography
+    if (hasText) {
+      const sizeInput = h('input', { type: 'number', min: 6, max: 200, value: cur.fontSize, title: 'Font size in px' });
+      sizeInput.addEventListener('change', () => {
+        const fs = Math.max(6, Math.min(200, Math.round(Number(sizeInput.value) || 20)));
+        state.fontSize = fs;
+        restyleSelection({ fontSize: fs });
+      });
+      children.push(h('div', { class: 'prop-group' },
+        h('div', { class: 'prop-label' }, h('span', { text: 'Font' })),
+        h('div', { class: 'prop-row' },
+          ...S.FONT_NAMES.map((fn) => h('button', {
+            type: 'button',
+            class: `small${cur.fontFamily === fn ? ' active' : ''}`,
+            text: FONT_LABELS[fn],
+            onclick: () => {
+              state.fontFamily = fn;
+              restyleSelection({ fontFamily: fn });
+              renderSelectionPanel();
+            },
+          }))),
+        h('div', { class: 'prop-row' },
+          ...FONT_SIZES.map((fs) => h('button', {
+            type: 'button',
+            class: `small${cur.fontSize === fs ? ' active' : ''}`,
+            text: String(fs),
+            onclick: () => {
+              state.fontSize = fs;
+              restyleSelection({ fontSize: fs });
+              renderSelectionPanel();
+            },
+          })),
+          sizeInput),
+        h('div', { class: 'prop-row' },
+          ...[['left', 'Left'], ['center', 'Center'], ['right', 'Right']].map(([al, lbl]) => h('button', {
+            type: 'button',
+            class: `small${cur.textAlign === al ? ' active' : ''}`,
+            text: lbl,
+            onclick: () => {
+              state.textAlign = al;
+              restyleSelection({ textAlign: al });
+              renderSelectionPanel();
+            },
+          })))));
+    }
+
+    // Opacity
+    const opPct = Math.round(cur.opacity * 100);
+    const opSlider = h('input', { type: 'range', min: 10, max: 100, step: 5, value: opPct });
+    const opLabel = h('span', { class: 'prop-val', text: `${opPct}%` });
+    opSlider.addEventListener('input', () => {
+      const val = Math.round(Number(opSlider.value)) / 100;
+      opLabel.textContent = `${Math.round(val * 100)}%`;
+      state.opacity = val;
+      restyleSelection({ opacity: val });
+    });
+    children.push(h('div', { class: 'prop-group' },
+      h('div', { class: 'prop-label' }, h('span', { text: 'Opacity' })),
+      h('div', { class: 'prop-row' }, opSlider, opLabel)));
+
+    // Selection-specific fields
     if (els.length === 1) {
       const el = els[0];
       const label = h('input', { type: 'text', value: el.label || '', placeholder: 'e.g. login button', maxlength: 200 });
@@ -423,18 +678,14 @@
           else change([{ op: 'update', id: el.id, set: { text: value || null } }]);
         });
         children.push(h('label', { class: 'field' }, h('span', { text: el.type === 'text' ? 'Text' : 'Caption' }), text));
-        const sizes = h('div', { class: 'row' }, h('span', { class: 'muted', text: 'Text size' }),
-          ...[[14, 'S'], [20, 'M'], [28, 'L'], [40, 'XL']].map(([fs, name]) => h('button', {
-            class: `small${el.fontSize === fs ? ' active' : ''}`, text: name,
-            onclick: () => change([{ op: 'update', id: el.id, set: { fontSize: fs } }]),
-          })));
-        children.push(sizes);
       }
     }
-    children.push(h('div', { class: 'row' },
-      h('button', { class: 'small', text: 'Bring to front', onclick: () => change(selectedElements().map((e) => ({ op: 'reorder', id: e.id, to: 'front' }))) }),
-      h('button', { class: 'small', text: 'Send to back', onclick: () => change(selectedElements().map((e) => ({ op: 'reorder', id: e.id, to: 'back' }))) }),
-      h('button', { class: 'small danger', text: 'Delete', onclick: deleteSelection })));
+    if (els.length) {
+      children.push(h('div', { class: 'row' },
+        h('button', { class: 'small', text: 'Bring to front', onclick: () => change(selectedElements().map((e) => ({ op: 'reorder', id: e.id, to: 'front' }))) }),
+        h('button', { class: 'small', text: 'Send to back', onclick: () => change(selectedElements().map((e) => ({ op: 'reorder', id: e.id, to: 'back' }))) }),
+        h('button', { class: 'small danger', text: 'Delete', onclick: deleteSelection })));
+    }
     panel.replaceChildren(...children);
   }
 
@@ -726,6 +977,7 @@
     ed.hidden = false;
     ed.value = el ? el.text || '' : '';
     ed.style.color = el ? el.color : state.color;
+    ed.style.fontFamily = S.fontStack(el ? el.fontFamily : state.fontFamily);
     positionTextEditor();
     ed.focus();
     ed.select();
@@ -735,20 +987,21 @@
     if (!textEdit) return;
     const ed = $('text-editor');
     const el = textEdit.el;
-    const fontSize = (el ? el.fontSize : 20) * state.view.zoom;
+    const baseSize = el && el.fontSize ? el.fontSize : (el ? 16 : state.fontSize);
+    const fontSize = baseSize * state.view.zoom;
     ed.style.fontSize = `${fontSize}px`;
     if (el && el.type !== 'text') {
       const [sx, sy] = toScreen(el.x, el.y);
       ed.style.left = `${sx}px`;
       ed.style.top = `${sy + (el.h * state.view.zoom) / 2 - fontSize * 0.8}px`;
       ed.style.width = `${el.w * state.view.zoom}px`;
-      ed.style.textAlign = 'center';
+      ed.style.textAlign = el.textAlign || 'center';
     } else {
       const [sx, sy] = toScreen(el ? el.x : textEdit.x, el ? el.y : textEdit.y);
       ed.style.left = `${sx}px`;
       ed.style.top = `${sy}px`;
       ed.style.width = `${Math.max(160, ed.value.split('\n').reduce((m, l) => Math.max(m, l.length), 0) * fontSize * 0.62 + 30)}px`;
-      ed.style.textAlign = 'left';
+      ed.style.textAlign = (el && el.textAlign) || state.textAlign || 'left';
     }
     ed.rows = Math.max(1, ed.value.split('\n').length);
   }
@@ -764,9 +1017,23 @@
     if (el) {
       if (value === (el.text || '')) return;
       if (el.type === 'text' && !value.trim()) change([{ op: 'delete', id: el.id }]);
-      else change([{ op: 'update', id: el.id, set: { text: value || null } }]);
+      else {
+        const set = { text: value || null };
+        if (value && !el.text && state.fontFamily !== S.DEFAULT_FONT) set.fontFamily = state.fontFamily;
+        change([{ op: 'update', id: el.id, set }]);
+      }
     } else if (value.trim()) {
-      addElement({ type: 'text', x, y, text: value, color: state.color, fontSize: 20 });
+      addElement({
+        type: 'text',
+        x,
+        y,
+        text: value,
+        color: state.color,
+        fontSize: state.fontSize,
+        fontFamily: state.fontFamily,
+        textAlign: state.textAlign,
+        opacity: state.opacity,
+      });
     }
   }
 
@@ -815,7 +1082,7 @@
         gesture = { kind: 'marquee', start: [x, y], end: [x, y], additive: evt.shiftKey };
       }
     } else if (tool === 'pen') {
-      gesture = { kind: 'draw', draft: { id: 'draft', type: 'freehand', points: [[x, y], [x, y]], color: state.color, strokeWidth: state.width, seed: 1 } };
+      gesture = { kind: 'draw', draft: { id: 'draft', type: 'freehand', points: [[x, y], [x, y]], color: state.color, strokeWidth: state.width, strokeStyle: state.strokeStyle, opacity: state.opacity, seed: 1 } };
     } else if (tool === 'rect' || tool === 'ellipse') {
       gesture = { kind: 'shape', start: [x, y], draft: null, type: tool };
     } else if (tool === 'line' || tool === 'arrow') {
@@ -859,9 +1126,35 @@
     if (gesture.kind === 'shape') {
       const [sx, sy] = gesture.start;
       if (gesture.type === 'rect' || gesture.type === 'ellipse') {
-        gesture.draft = { id: 'draft', type: gesture.type, x: Math.min(sx, x), y: Math.min(sy, y), w: Math.abs(x - sx), h: Math.abs(y - sy), color: state.color, strokeWidth: state.width, fill: state.fill ? state.color : undefined, seed: gesture.seed || (gesture.seed = S.newSeed()) };
+        gesture.draft = {
+          id: 'draft',
+          type: gesture.type,
+          x: Math.min(sx, x),
+          y: Math.min(sy, y),
+          w: Math.abs(x - sx),
+          h: Math.abs(y - sy),
+          color: state.color,
+          strokeWidth: state.width,
+          strokeStyle: state.strokeStyle,
+          fill: state.fill || undefined,
+          fillStyle: state.fill ? state.fillStyle : undefined,
+          roughness: state.roughness,
+          radius: gesture.type === 'rect' ? state.radius : undefined,
+          opacity: state.opacity,
+          seed: gesture.seed || (gesture.seed = S.newSeed()),
+        };
       } else {
-        gesture.draft = { id: 'draft', type: gesture.type, points: [[sx, sy], [x, y]], color: state.color, strokeWidth: state.width, seed: gesture.seed || (gesture.seed = S.newSeed()) };
+        gesture.draft = {
+          id: 'draft',
+          type: gesture.type,
+          points: [[sx, sy], [x, y]],
+          color: state.color,
+          strokeWidth: state.width,
+          strokeStyle: state.strokeStyle,
+          roughness: state.roughness,
+          opacity: state.opacity,
+          seed: gesture.seed || (gesture.seed = S.newSeed()),
+        };
       }
       renderOverlay(state.elements);
       return;
@@ -1036,7 +1329,9 @@
     }
     const key = evt.key.toLowerCase();
     if (key === 'f') {
-      $('fill-toggle').click();
+      state.fill = state.fill ? null : FILL_COLORS[4];
+      restyleSelection({ fill: state.fill });
+      renderSelectionPanel();
       return;
     }
     if (SHORTCUTS[key]) setTool(SHORTCUTS[key]);

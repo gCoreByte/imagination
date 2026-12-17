@@ -38,10 +38,6 @@
         <button data-tool="comment" title="Comment (C)" class="comment-tool">●<span>Comment</span></button>
         <button data-tool="hand" title="Pan (H, or hold Space)">✋<span>Pan</span></button>
       </div>
-      <div class="tool-group swatches" id="colors" aria-label="Color"></div>
-      <div class="tool-group" id="widths" aria-label="Stroke width">
-        <button id="fill-toggle" title="Fill boxes and ellipses (F)">▨<span>Fill</span></button>
-      </div>
       <div class="tool-group">
         <button id="undo" title="Undo (⌘Z)">↶<span>Undo</span></button>
         <button id="redo" title="Redo (⇧⌘Z)">↷<span>Redo</span></button>
@@ -111,7 +107,7 @@
     </aside>
 
     <aside class="sidebar">
-      <section id="selection-panel" class="panel" hidden></section>
+      <section id="selection-panel" class="panel inspector"></section>
       <div class="tabs" role="tablist">
         <button role="tab" data-tab="comments" class="active">Comments <span id="comment-count" class="count"></span></button>
         <button role="tab" data-tab="versions">Versions <span id="version-count" class="count"></span></button>

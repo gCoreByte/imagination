@@ -161,3 +161,24 @@ test('agent names come from the environment or the MCP client', () => {
   assert.strictEqual(agentFromClient({ name: 'claude-code' }, { REDLINE_AGENT: 'qwen' }), 'qwen');
   assert.strictEqual(agentFromClient({ name: 'reviewer' }, {}), 'agent');
 });
+
+test('typography, fill/stroke styles, roughness, radius and opacity normalize, render and diff', () => {
+  const { sketchPng } = require('../lib/render');
+  const r = shared.createRenderer(require('roughjs'));
+  const t = shared.normalizeElement({ id: 't1', type: 'text', x: 10, y: 10, text: 'const x = 1', fontFamily: 'mono', fontSize: 28, textAlign: 'center', opacity: 0.7 });
+  assert.deepStrictEqual([t.fontFamily, t.fontSize, t.textAlign, t.opacity], ['mono', 28, 'center', 0.7]);
+  const box = shared.normalizeElement({ id: 'b1', type: 'rect', x: 0, y: 0, w: 120, h: 60, color: '#1971c2', fill: '#dbe4ff', fillStyle: 'solid', strokeStyle: 'dashed', roughness: 0, radius: 12, text: 'Save', fontFamily: 'sans' });
+  assert.deepStrictEqual([box.fill, box.fillStyle, box.strokeStyle, box.roughness, box.radius, box.fontFamily], ['#dbe4ff', 'solid', 'dashed', 0, 12, 'sans']);
+  const svg = r.scene([box, t]);
+  assert.ok(svg.includes('rx="12"'));
+  assert.ok(svg.includes('stroke-dasharray'));
+  assert.ok(svg.includes('Menlo'));
+  assert.ok(svg.includes('Helvetica Neue'));
+  assert.ok(svg.includes('opacity="0.7"'));
+  const png = sketchPng([box, t]);
+  assert.strictEqual(png.subarray(1, 4).toString(), 'PNG');
+
+  const updated = shared.applyOps([box], [{ op: 'update', id: 'b1', set: { fontFamily: 'serif', radius: 0 } }]).elements;
+  const diff = shared.diffElements([box], updated);
+  assert.deepStrictEqual(diff.changed[0].fields.sort(), ['fontFamily', 'radius']);
+});
