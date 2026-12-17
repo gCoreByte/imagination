@@ -21,6 +21,14 @@
       <input id="save-message" type="text" maxlength="300" placeholder="What changed?" aria-label="Version message">
       <button id="save-button" type="submit" title="Save version (⌘S)">Save version</button>
     </form>
+    <div class="export-wrap">
+      <button id="export-button" type="button" title="Export sketch">Export ▾</button>
+      <div id="export-menu" class="context-menu export-menu" hidden role="menu">
+        <button type="button" id="export-png">Download PNG</button>
+        <button type="button" id="export-svg">Download SVG</button>
+        <button type="button" id="copy-png">Copy PNG to clipboard</button>
+      </div>
+    </div>
     <button id="agent-button" class="primary" type="button" hidden>Send to agent</button>
   </header>
 
@@ -29,8 +37,11 @@
       <div class="tool-group" id="tools">
         <button data-tool="select" title="Select and move (V)">⬚<span>Select</span></button>
         <button data-tool="pen" title="Pen (P)">✎<span>Pen</span></button>
+        <button data-tool="highlighter" title="Highlighter (M)">🖍<span>Highlight</span></button>
         <button data-tool="rect" title="Rectangle (R)">▭<span>Box</span></button>
         <button data-tool="ellipse" title="Ellipse (O)">◯<span>Ellipse</span></button>
+        <button data-tool="diamond" title="Diamond (D)">◇<span>Diamond</span></button>
+        <button data-tool="frame" title="Frame container (K)">▣<span>Frame</span></button>
         <button data-tool="arrow" title="Arrow (A)">→<span>Arrow</span></button>
         <button data-tool="line" title="Line (L)">╱<span>Line</span></button>
         <button data-tool="text" title="Text (T)">T<span>Text</span></button>

@@ -23,7 +23,9 @@
   const RADIUS_PRESETS = [[0, 'Sharp'], [10, 'Round'], [24, 'Pill']];
   const KIND_LABELS = { issue: 'Issue', suggestion: 'Suggestion', question: 'Question', nit: 'Nit' };
   const isResolved = (c) => c.status === 'resolved';
-  const SHORTCUTS = { v: 'select', p: 'pen', r: 'rect', o: 'ellipse', a: 'arrow', l: 'line', t: 'text', e: 'eraser', c: 'comment', h: 'hand' };
+  const SHORTCUTS = { v: 'select', p: 'pen', m: 'highlighter', r: 'rect', o: 'ellipse', d: 'diamond', k: 'frame', a: 'arrow', l: 'line', t: 'text', e: 'eraser', c: 'comment', h: 'hand' };
+  const TEXT_CAPABLE = new Set(['text', 'rect', 'ellipse', 'diamond', 'frame', 'line', 'arrow']);
+  const RESIZABLE_BOX = new Set(['rect', 'ellipse', 'diamond', 'frame']);
 
   const $ = (id) => document.getElementById(id);
   const svg = $('canvas');
@@ -51,6 +53,9 @@
     opacity: 1,
     roughness: 1.1,
     radius: 0,
+    connector: 'straight',
+    arrowStart: 'none',
+    arrowEnd: 'arrow',
     fontFamily: S.DEFAULT_FONT,
     fontSize: 20,
     textAlign: 'left',
@@ -413,7 +418,7 @@
       parts.push(rectSvg({ x: b.x - pad, y: b.y - pad, w: b.w + pad * 2, h: b.h + pad * 2 }, 'sel-box'));
     }
     const single = state.selection.size === 1 && elements.find((e) => state.selection.has(e.id));
-    if (single && (single.type === 'rect' || single.type === 'ellipse')) {
+    if (single && RESIZABLE_BOX.has(single.type)) {
       const r = 4.5 / state.view.zoom;
       for (const hd of boxHandles(single)) {
         parts.push(`<rect class="sel-handle h-${hd.kind}" x="${hd.x - r}" y="${hd.y - r}" width="${r * 2}" height="${r * 2}"/>`);
@@ -512,21 +517,27 @@
       if ('color' in changes) set.color = changes.color;
       if ('strokeWidth' in changes && el.type !== 'text') set.strokeWidth = changes.strokeWidth;
       if ('strokeStyle' in changes && el.type !== 'text') set.strokeStyle = changes.strokeStyle === 'solid' ? null : changes.strokeStyle;
-      if ('fill' in changes && (el.type === 'rect' || el.type === 'ellipse')) {
+      if ('fill' in changes && S.BOX_TYPES.has(el.type)) {
         set.fill = changes.fill;
         if (changes.fill && state.fillStyle !== 'hachure' && !el.fillStyle) set.fillStyle = state.fillStyle;
       }
-      if ('fillStyle' in changes && (el.type === 'rect' || el.type === 'ellipse')) {
+      if ('fillStyle' in changes && S.BOX_TYPES.has(el.type)) {
         set.fillStyle = changes.fillStyle === 'hachure' ? null : changes.fillStyle;
         if (!el.fill) set.fill = state.fill || FILL_COLORS[4];
       }
       if ('opacity' in changes) set.opacity = changes.opacity >= 1 ? null : changes.opacity;
       if ('roughness' in changes && el.type !== 'text' && el.type !== 'freehand') set.roughness = changes.roughness === 1.1 ? null : changes.roughness;
-      if ('radius' in changes && el.type === 'rect') set.radius = changes.radius > 0 ? changes.radius : null;
-      if ('fontFamily' in changes && (el.type === 'text' || el.text)) set.fontFamily = changes.fontFamily === S.DEFAULT_FONT ? null : changes.fontFamily;
-      if ('fontSize' in changes && (el.type === 'text' || el.text)) set.fontSize = changes.fontSize;
+      if ('radius' in changes && (el.type === 'rect' || el.type === 'frame')) set.radius = changes.radius > 0 ? changes.radius : null;
+      if ('connector' in changes && (el.type === 'line' || el.type === 'arrow')) set.connector = changes.connector === 'straight' ? null : changes.connector;
+      if ('arrowStart' in changes && (el.type === 'line' || el.type === 'arrow')) set.arrowStart = changes.arrowStart === 'none' ? null : changes.arrowStart;
+      if ('arrowEnd' in changes && (el.type === 'line' || el.type === 'arrow')) {
+        const def = el.type === 'arrow' ? 'arrow' : 'none';
+        set.arrowEnd = changes.arrowEnd === def ? null : changes.arrowEnd;
+      }
+      if ('fontFamily' in changes && (el.type === 'text' || el.text || el.type === 'frame')) set.fontFamily = changes.fontFamily === S.DEFAULT_FONT ? null : changes.fontFamily;
+      if ('fontSize' in changes && (el.type === 'text' || el.text || el.type === 'frame')) set.fontSize = changes.fontSize;
       if ('textAlign' in changes && (el.type === 'text' || el.text)) {
-        const def = el.type === 'text' ? 'left' : 'center';
+        const def = el.type === 'text' || el.type === 'frame' ? 'left' : 'center';
         set.textAlign = changes.textAlign === def ? null : changes.textAlign;
       }
       if (Object.keys(set).length) ops.push({ op: 'update', id: el.id, set });
@@ -546,6 +557,9 @@
         opacity: state.opacity,
         roughness: state.roughness,
         radius: state.radius,
+        connector: state.connector,
+        arrowStart: state.arrowStart,
+        arrowEnd: state.tool === 'line' ? 'none' : state.arrowEnd,
         fontFamily: state.fontFamily,
         fontSize: state.fontSize,
         textAlign: state.textAlign,
@@ -558,8 +572,11 @@
       strokeWidth: first.strokeWidth != null ? first.strokeWidth : state.width,
       strokeStyle: first.strokeStyle || 'solid',
       opacity: first.opacity != null ? first.opacity : 1,
-      roughness: first.roughness != null ? first.roughness : 1.1,
+      roughness: first.roughness != null ? first.roughness : (first.type === 'frame' ? 0 : 1.1),
       radius: first.radius || 0,
+      connector: first.connector || 'straight',
+      arrowStart: first.arrowStart || 'none',
+      arrowEnd: first.arrowEnd || (first.type === 'arrow' ? 'arrow' : 'none'),
       fontFamily: first.fontFamily || S.DEFAULT_FONT,
       fontSize: first.fontSize != null ? first.fontSize : (first.type === 'text' ? 20 : 16),
       textAlign: first.textAlign || (first.type === 'text' ? 'left' : 'center'),
@@ -625,11 +642,12 @@
     }
 
     const cur = activeStyle(els);
-    const hasShapes = !els.length ? ['rect', 'ellipse'].includes(state.tool) : els.some((e) => e.type === 'rect' || e.type === 'ellipse');
-    const hasRect = !els.length ? state.tool === 'rect' : els.some((e) => e.type === 'rect');
+    const hasShapes = !els.length ? S.BOX_TYPES.has(state.tool) : els.some((e) => S.BOX_TYPES.has(e.type));
+    const hasRect = !els.length ? ['rect', 'frame'].includes(state.tool) : els.some((e) => e.type === 'rect' || e.type === 'frame');
+    const hasConnector = !els.length ? ['line', 'arrow'].includes(state.tool) : els.some((e) => e.type === 'line' || e.type === 'arrow');
     const hasStroke = !els.length ? state.tool !== 'text' : els.some((e) => e.type !== 'text');
-    const hasRough = !els.length ? !['text', 'pen'].includes(state.tool) : els.some((e) => e.type !== 'text' && e.type !== 'freehand');
-    const hasText = !els.length ? ['text', 'rect', 'ellipse'].includes(state.tool) : els.some((e) => e.type === 'text' || e.text || e.type === 'rect' || e.type === 'ellipse');
+    const hasRough = !els.length ? !['text', 'pen', 'highlighter'].includes(state.tool) : els.some((e) => e.type !== 'text' && e.type !== 'freehand');
+    const hasText = !els.length ? TEXT_CAPABLE.has(state.tool) : els.some((e) => TEXT_CAPABLE.has(e.type));
 
     // Stroke / text color
     children.push(h('div', { class: 'prop-group' },
@@ -724,6 +742,49 @@
           }))) : null));
     }
 
+    // Connector routing & arrowheads
+    if (hasConnector) {
+      children.push(h('div', { class: 'prop-group' },
+        h('div', { class: 'prop-label' }, h('span', { text: 'Connector' })),
+        h('div', { class: 'prop-row' },
+          ...[['straight', 'Straight'], ['elbow', 'Elbow'], ['curved', 'Curved']].map(([cn, lbl]) => h('button', {
+            type: 'button',
+            class: `small${cur.connector === cn ? ' active' : ''}`,
+            text: lbl,
+            onclick: () => {
+              state.connector = cn;
+              restyleSelection({ connector: cn });
+              renderSelectionPanel();
+            },
+          }))),
+        h('div', { class: 'prop-row' },
+          h('span', { class: 'muted', text: 'Start' }),
+          ...[['none', '—'], ['arrow', '←'], ['dot', '●'], ['diamond', '◆']].map(([hd, lbl]) => h('button', {
+            type: 'button',
+            class: `small${cur.arrowStart === hd ? ' active' : ''}`,
+            title: `Start: ${hd}`,
+            text: lbl,
+            onclick: () => {
+              state.arrowStart = hd;
+              restyleSelection({ arrowStart: hd });
+              renderSelectionPanel();
+            },
+          }))),
+        h('div', { class: 'prop-row' },
+          h('span', { class: 'muted', text: 'End' }),
+          ...[['none', '—'], ['arrow', '→'], ['dot', '●'], ['diamond', '◆']].map(([hd, lbl]) => h('button', {
+            type: 'button',
+            class: `small${cur.arrowEnd === hd ? ' active' : ''}`,
+            title: `End: ${hd}`,
+            text: lbl,
+            onclick: () => {
+              state.arrowEnd = hd;
+              restyleSelection({ arrowEnd: hd });
+              renderSelectionPanel();
+            },
+          })))));
+    }
+
     // Typography
     if (hasText) {
       const sizeInput = h('input', { type: 'number', min: 6, max: 200, value: cur.fontSize, title: 'Font size in px' });
@@ -790,7 +851,7 @@
       const label = h('input', { type: 'text', value: el.label || '', placeholder: 'e.g. login button', maxlength: 200 });
       label.addEventListener('change', () => change([{ op: 'update', id: el.id, set: { label: label.value.trim() || null } }]));
       children.push(h('label', { class: 'field' }, h('span', { text: 'Label' }), label));
-      if (['text', 'rect', 'ellipse'].includes(el.type)) {
+      if (TEXT_CAPABLE.has(el.type)) {
         const text = h('textarea', { rows: 2 });
         text.value = el.text || '';
         text.addEventListener('change', () => {
@@ -798,7 +859,8 @@
           if (el.type === 'text' && !value.trim()) change([{ op: 'delete', id: el.id }]);
           else change([{ op: 'update', id: el.id, set: { text: value || null } }]);
         });
-        children.push(h('label', { class: 'field' }, h('span', { text: el.type === 'text' ? 'Text' : 'Caption' }), text));
+        const fieldTitle = el.type === 'text' ? 'Text' : el.type === 'frame' ? 'Title' : (el.type === 'line' || el.type === 'arrow') ? 'Arrow label' : 'Caption';
+        children.push(h('label', { class: 'field' }, h('span', { text: fieldTitle }), text));
       }
     }
     if (els.length && state.layers.length > 1) {
@@ -1315,7 +1377,20 @@
     const baseSize = el && el.fontSize ? el.fontSize : (el ? 16 : state.fontSize);
     const fontSize = baseSize * state.view.zoom;
     ed.style.fontSize = `${fontSize}px`;
-    if (el && el.type !== 'text') {
+    if (el && (el.type === 'line' || el.type === 'arrow')) {
+      const mid = S.connectorGeometry(el).mid;
+      const [sx, sy] = toScreen(mid[0], mid[1]);
+      ed.style.left = `${sx - 80}px`;
+      ed.style.top = `${sy - fontSize * 0.7}px`;
+      ed.style.width = '160px';
+      ed.style.textAlign = 'center';
+    } else if (el && el.type === 'frame') {
+      const [sx, sy] = toScreen(el.x, el.y - 24);
+      ed.style.left = `${sx}px`;
+      ed.style.top = `${sy}px`;
+      ed.style.width = `${Math.max(140, el.w * state.view.zoom * 0.5)}px`;
+      ed.style.textAlign = 'left';
+    } else if (el && el.type !== 'text') {
       const [sx, sy] = toScreen(el.x, el.y);
       ed.style.left = `${sx}px`;
       ed.style.top = `${sy + (el.h * state.view.zoom) / 2 - fontSize * 0.8}px`;
@@ -1608,7 +1683,7 @@
     const el = state.elements.find((e) => state.selection.has(e.id));
     if (!el) return null;
     const r = 8 / state.view.zoom;
-    if (el.type === 'rect' || el.type === 'ellipse') {
+    if (RESIZABLE_BOX.has(el.type)) {
       for (const hd of boxHandles(el)) {
         if (Math.abs(x - hd.x) <= r && Math.abs(y - hd.y) <= r) return { mode: 'box', el, handle: hd.kind };
       }
@@ -1698,7 +1773,10 @@
       }
     } else if (tool === 'pen') {
       gesture = { kind: 'draw', draft: { id: 'draft', type: 'freehand', points: [[x, y], [x, y]], color: state.color, strokeWidth: state.width, strokeStyle: state.strokeStyle, opacity: state.opacity, seed: 1 } };
-    } else if (tool === 'rect' || tool === 'ellipse') {
+    } else if (tool === 'highlighter') {
+      const hlColor = state.color === S.DEFAULT_COLOR ? '#fcc419' : state.color;
+      gesture = { kind: 'draw', draft: { id: 'draft', type: 'freehand', points: [[x, y], [x, y]], color: hlColor, strokeWidth: 16, opacity: 0.38, seed: 1 } };
+    } else if (S.BOX_TYPES.has(tool)) {
       const start = state.snapGrid ? snapPoint(x, y) : [x, y];
       gesture = { kind: 'shape', start, draft: null, type: tool };
     } else if (tool === 'line' || tool === 'arrow') {
@@ -1708,7 +1786,7 @@
       const hit = S.topHit(editableElements(), x, y, tolerance);
       target.releasePointerCapture(evt.pointerId);
       evt.preventDefault();
-      if (hit && ['text', 'rect', 'ellipse'].includes(hit.type)) openText(x, y, hit);
+      if (hit && TEXT_CAPABLE.has(hit.type)) openText(x, y, hit);
       else openText(snapCoord(x), snapCoord(y), null);
       return;
     } else if (tool === 'comment') {
@@ -1746,7 +1824,7 @@
       const [sx, sy] = gesture.start;
       let ex = state.snapGrid ? snapCoord(x) : x;
       let ey = state.snapGrid ? snapCoord(y) : y;
-      if (gesture.type === 'rect' || gesture.type === 'ellipse') {
+      if (S.BOX_TYPES.has(gesture.type)) {
         if (evt.shiftKey) {
           const side = Math.max(Math.abs(ex - sx), Math.abs(ey - sy));
           ex = sx + (ex >= sx ? side : -side);
@@ -1760,12 +1838,13 @@
           w: Math.abs(ex - sx),
           h: Math.abs(ey - sy),
           color: state.color,
-          strokeWidth: state.width,
+          strokeWidth: gesture.type === 'frame' ? 1.5 : state.width,
           strokeStyle: state.strokeStyle,
           fill: state.fill || undefined,
           fillStyle: state.fill ? state.fillStyle : undefined,
-          roughness: state.roughness,
-          radius: gesture.type === 'rect' ? state.radius : undefined,
+          roughness: gesture.type === 'frame' ? 0 : state.roughness,
+          radius: (gesture.type === 'rect' || gesture.type === 'frame') ? state.radius : undefined,
+          text: gesture.type === 'frame' ? 'Frame' : undefined,
           opacity: state.opacity,
           seed: gesture.seed || (gesture.seed = S.newSeed()),
         };
@@ -1778,6 +1857,9 @@
           color: state.color,
           strokeWidth: state.width,
           strokeStyle: state.strokeStyle,
+          connector: state.connector,
+          arrowStart: state.arrowStart,
+          arrowEnd: gesture.type === 'arrow' ? state.arrowEnd : 'none',
           roughness: state.roughness,
           opacity: state.opacity,
           seed: gesture.seed || (gesture.seed = S.newSeed()),
@@ -1887,7 +1969,7 @@
     if (state.mode !== 'edit' || state.tool !== 'select') return;
     const [x, y] = toWorld(evt);
     const hit = S.topHit(editableElements(), x, y, 4 / state.view.zoom);
-    if (hit && ['text', 'rect', 'ellipse'].includes(hit.type)) openText(x, y, hit);
+    if (hit && TEXT_CAPABLE.has(hit.type)) openText(x, y, hit);
     else if (!hit) openText(x, y, null);
   }
 
@@ -1988,9 +2070,9 @@
     }
     if (evt.key === 'Enter' && state.selection.size === 1 && state.mode === 'edit') {
       const el = selectedElements()[0];
-      if (['text', 'rect', 'ellipse'].includes(el.type)) {
+      if (TEXT_CAPABLE.has(el.type)) {
         evt.preventDefault();
-        openText(el.x, el.y, el);
+        openText(el.x || 0, el.y || 0, el);
       }
       return;
     }
@@ -2293,7 +2375,43 @@
     });
     window.addEventListener('pointerdown', (evt) => {
       if (!evt.target.closest || !evt.target.closest('#context-menu')) closeContextMenu();
+      if (!evt.target.closest || !evt.target.closest('.export-wrap')) {
+        const em = $('export-menu');
+        if (em) em.hidden = true;
+      }
     });
+    if ($('export-button')) {
+      $('export-button').addEventListener('click', (e) => {
+        e.stopPropagation();
+        $('export-menu').hidden = !$('export-menu').hidden;
+      });
+      const slug = () => (state.meta && state.meta.title ? state.meta.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') : 'sketch') || 'sketch';
+      const downloadUrl = async (url, filename) => {
+        $('export-menu').hidden = true;
+        const res = await fetch(url, { headers: { 'X-Imagination-Token': window.Common.token } });
+        if (!res.ok) throw new Error('Export failed');
+        const blob = await res.blob();
+        const href = URL.createObjectURL(blob);
+        const a = h('a', { href, download: filename });
+        document.body.append(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(href), 5000);
+      };
+      $('export-png').addEventListener('click', () => downloadUrl(`${base}/export.png`, `${slug()}.png`).catch((err) => toast(err.message)));
+      $('export-svg').addEventListener('click', () => downloadUrl(`${base}/export.svg`, `${slug()}.svg`).catch((err) => toast(err.message)));
+      $('copy-png').addEventListener('click', async () => {
+        $('export-menu').hidden = true;
+        try {
+          const res = await fetch(`${base}/export.png`, { headers: { 'X-Imagination-Token': window.Common.token } });
+          const blob = await res.blob();
+          await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+          toast('Copied PNG to clipboard');
+        } catch {
+          toast('Clipboard image copy is not supported in this browser. Use Download PNG instead.');
+        }
+      });
+    }
     window.addEventListener('paste', onPaste);
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);

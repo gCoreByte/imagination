@@ -3,9 +3,17 @@
 
   const { api, events, h, timeAgo, token } = window.Common;
   const grid = document.getElementById('grid');
+  const searchInput = document.getElementById('search-input');
+  let allSketches = [];
 
   function card(s) {
     let confirming = false;
+    const dup = h('button', { class: 'link', text: 'Duplicate' });
+    dup.addEventListener('click', async (e) => {
+      e.preventDefault();
+      await api('POST', `/api/sketches/${s.id}/duplicate`);
+      load();
+    });
     const del = h('button', { class: 'link danger', text: 'Delete' });
     del.addEventListener('click', async (e) => {
       e.preventDefault();
@@ -27,13 +35,23 @@
       h('div', { class: 'card-body' },
         h('strong', { text: s.title }),
         h('span', { class: 'muted', text: meta.join(' · ') }),
-        h('div', { class: 'card-actions' }, del)));
+        h('div', { class: 'card-actions' }, dup, del)));
+  }
+
+  function render() {
+    const q = (searchInput && searchInput.value || '').trim().toLowerCase();
+    const filtered = q ? allSketches.filter((s) => s.title.toLowerCase().includes(q) || s.id.toLowerCase().includes(q)) : allSketches;
+    if (filtered.length) grid.replaceChildren(...filtered.map(card));
+    else if (q) grid.replaceChildren(h('p', { class: 'empty', text: `No sketches match "${searchInput.value.trim()}".` }));
+    else grid.replaceChildren(h('p', { class: 'empty', text: 'No sketches yet. Enter a title and click New sketch to start drawing.' }));
   }
 
   async function load() {
-    const list = await api('GET', '/api/sketches');
-    grid.replaceChildren(...(list.length ? list.map(card) : [h('p', { class: 'empty', text: 'No sketches yet. Enter a title and click New sketch to start drawing.' })]));
+    allSketches = await api('GET', '/api/sketches');
+    render();
   }
+
+  if (searchInput) searchInput.addEventListener('input', render);
 
   document.getElementById('new-form').addEventListener('submit', async (e) => {
     e.preventDefault();

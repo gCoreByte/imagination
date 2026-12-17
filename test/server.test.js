@@ -108,6 +108,13 @@ test('UI ops endpoint applies drawing and saves versions', async () => {
     assert.deepStrictEqual(await post(`/api/sketches/${id}/versions`, { message: 'first' }), { n: 1, created: true });
     const page = await fetch(`${base}/s/${id}`).then((r) => r.text());
     assert.ok(page.includes(app.token));
+
+    const png = Buffer.from(await fetch(`${base}/api/sketches/${id}/export.png`, { headers }).then((r) => r.arrayBuffer()));
+    assert.strictEqual(png.subarray(1, 4).toString(), 'PNG');
+    const svg = await fetch(`${base}/api/sketches/${id}/export.svg`, { headers }).then((r) => r.text());
+    assert.ok(svg.startsWith('<svg'));
+    const dup = await post(`/api/sketches/${id}/duplicate`, {});
+    assert.strictEqual(dup.title, 'Doodle (copy)');
   });
 });
 

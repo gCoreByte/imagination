@@ -4,9 +4,11 @@
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
 
-  const TYPES = ['freehand', 'rect', 'ellipse', 'line', 'arrow', 'text'];
+  const TYPES = ['freehand', 'rect', 'ellipse', 'diamond', 'frame', 'line', 'arrow', 'text'];
   const POINT_TYPES = new Set(['freehand', 'line', 'arrow']);
-  const BOX_TYPES = new Set(['rect', 'ellipse']);
+  const BOX_TYPES = new Set(['rect', 'ellipse', 'diamond', 'frame']);
+  const CONNECTOR_STYLES = ['straight', 'elbow', 'curved'];
+  const ARROW_HEADS = ['none', 'arrow', 'dot', 'diamond'];
   const FONTS = {
     hand: "'Chalkboard SE', 'Comic Sans MS', 'Marker Felt', cursive, sans-serif",
     sans: "'Helvetica Neue', -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif",
@@ -26,6 +28,7 @@
     'id', 'type', 'x', 'y', 'w', 'h', 'points', 'text',
     'fontSize', 'fontFamily', 'textAlign',
     'color', 'fill', 'fillStyle', 'strokeWidth', 'strokeStyle',
+    'connector', 'arrowStart', 'arrowEnd',
     'opacity', 'roughness', 'radius', 'layerId', 'label', 'seed',
   ];
 
@@ -121,15 +124,16 @@
     if (el.type === 'text') {
       el.text = String(input.text == null ? '' : input.text);
       if (!el.text.trim()) throw new Error('A text element needs text');
-    } else if (BOX_TYPES.has(el.type) && input.text != null && String(input.text) !== '') {
+    } else if ((BOX_TYPES.has(el.type) || el.type === 'line' || el.type === 'arrow') && input.text != null && String(input.text) !== '') {
       el.text = String(input.text);
     }
     if (el.type === 'text' || el.text) {
-      el.fontSize = Math.max(6, Math.min(200, Math.round(num(input.fontSize, el.type === 'text' ? 20 : 16))));
+      const defSize = el.type === 'text' ? 20 : (el.type === 'frame' || el.type === 'line' || el.type === 'arrow') ? 14 : 16;
+      el.fontSize = Math.max(6, Math.min(200, Math.round(num(input.fontSize, defSize))));
       if (typeof input.fontFamily === 'string' && FONT_NAMES.includes(input.fontFamily) && input.fontFamily !== DEFAULT_FONT) {
         el.fontFamily = input.fontFamily;
       }
-      const defaultAlign = el.type === 'text' ? 'left' : 'center';
+      const defaultAlign = el.type === 'text' || el.type === 'frame' ? 'left' : 'center';
       if (typeof input.textAlign === 'string' && TEXT_ALIGNS.includes(input.textAlign) && input.textAlign !== defaultAlign) {
         el.textAlign = input.textAlign;
       }
@@ -142,7 +146,7 @@
       }
     }
     if (el.type !== 'text') {
-      el.strokeWidth = Math.max(0.5, Math.min(32, num(input.strokeWidth, 2)));
+      el.strokeWidth = Math.max(0.5, Math.min(32, num(input.strokeWidth, el.type === 'frame' ? 1.5 : 2)));
       if (typeof input.strokeStyle === 'string' && STROKE_STYLES.includes(input.strokeStyle) && input.strokeStyle !== 'solid') {
         el.strokeStyle = input.strokeStyle;
       }
@@ -151,7 +155,19 @@
         if (r !== 1.1) el.roughness = r;
       }
     }
-    if (el.type === 'rect' && input.radius != null && input.radius !== '') {
+    if (el.type === 'line' || el.type === 'arrow') {
+      if (typeof input.connector === 'string' && CONNECTOR_STYLES.includes(input.connector) && input.connector !== 'straight') {
+        el.connector = input.connector;
+      }
+      if (typeof input.arrowStart === 'string' && ARROW_HEADS.includes(input.arrowStart) && input.arrowStart !== 'none') {
+        el.arrowStart = input.arrowStart;
+      }
+      const defEnd = el.type === 'arrow' ? 'arrow' : 'none';
+      if (typeof input.arrowEnd === 'string' && ARROW_HEADS.includes(input.arrowEnd) && input.arrowEnd !== defEnd) {
+        el.arrowEnd = input.arrowEnd;
+      }
+    }
+    if ((el.type === 'rect' || el.type === 'frame') && input.radius != null && input.radius !== '') {
       const rad = Math.max(0, Math.min(80, Math.round(num(input.radius, 0))));
       if (rad > 0) el.radius = rad;
     }
@@ -310,15 +326,83 @@
     return Math.hypot(px - (a[0] + t * dx), py - (a[1] + t * dy));
   }
 
+  function connectorGeometry(el) {
+    const pts = el.points || [];
+    if (pts.length < 2) return { points: pts, mid: pts[0] || [0, 0], curve: null };
+    const start = pts[0];
+    const end = pts[pts.length - 1];
+    if (el.connector === 'elbow' && pts.length === 2) {
+      const dx = end[0] - start[0];
+      const dy = end[1] - start[1];
+      let out;
+      if (Math.abs(dx) >= Math.abs(dy)) {
+        const mx = round((start[0] + end[0]) / 2);
+        out = [start, [mx, start[1]], [mx, end[1]], end];
+      } else {
+        const my = round((start[1] + end[1]) / 2);
+        out = [start, [start[0], my], [end[0], my], end];
+      }
+      return { points: out, mid: [round((out[1][0] + out[2][0]) / 2), round((out[1][1] + out[2][1]) / 2)], curve: null };
+    }
+    if (el.connector === 'curved' && pts.length === 2) {
+      const mx = (start[0] + end[0]) / 2;
+      const my = (start[1] + end[1]) / 2;
+      const dx = end[0] - start[0];
+      const dy = end[1] - start[1];
+      const len = Math.hypot(dx, dy) || 1;
+      const bend = Math.min(80, len * 0.22);
+      const cx = round(mx - (dy / len) * bend);
+      const cy = round(my + (dx / len) * bend);
+      const sampled = [];
+      for (let i = 0; i <= 12; i++) {
+        const t = i / 12;
+        const inv = 1 - t;
+        sampled.push([
+          round(inv * inv * start[0] + 2 * inv * t * cx + t * t * end[0]),
+          round(inv * inv * start[1] + 2 * inv * t * cy + t * t * end[1]),
+        ]);
+      }
+      return {
+        points: sampled,
+        mid: [round(0.25 * start[0] + 0.5 * cx + 0.25 * end[0]), round(0.25 * start[1] + 0.5 * cy + 0.25 * end[1])],
+        curve: { start, ctrl: [cx, cy], end },
+      };
+    }
+    const midIdx = Math.floor(pts.length / 2);
+    const mid = pts.length % 2 === 1 ? pts[midIdx] : [round((pts[midIdx - 1][0] + pts[midIdx][0]) / 2), round((pts[midIdx - 1][1] + pts[midIdx][1]) / 2)];
+    return { points: pts, mid, curve: null };
+  }
+
   function hitTest(el, x, y, tolerance) {
     const tol = (tolerance || 6) + (el.strokeWidth || 2) / 2;
     if (el.points) {
-      for (let i = 1; i < el.points.length; i++) if (segmentDistance(x, y, el.points[i - 1], el.points[i]) <= tol) return true;
+      const geom = el.type === 'line' || el.type === 'arrow' ? connectorGeometry(el) : { points: el.points, mid: null };
+      for (let i = 1; i < geom.points.length; i++) if (segmentDistance(x, y, geom.points[i - 1], geom.points[i]) <= tol) return true;
+      if (el.text && geom.mid) {
+        const tw = Math.max(30, el.text.length * (el.fontSize || 14) * 0.58 + 12);
+        const th = (el.fontSize || 14) * 1.4 + 6;
+        if (Math.abs(x - geom.mid[0]) <= tw / 2 + tol && Math.abs(y - geom.mid[1]) <= th / 2 + tol) return true;
+      }
       return false;
     }
     const b = bbox(el);
+    if (el.type === 'frame') {
+      const labelW = Math.max(80, (el.text || 'Frame').length * ((el.fontSize || 14) * 0.62) + 20);
+      const inTab = x >= b.x - tol && x <= b.x + labelW + tol && y >= b.y - 26 - tol && y <= b.y + tol;
+      if (inTab) return true;
+      const inBox = x >= b.x - tol && x <= b.x + b.w + tol && y >= b.y - tol && y <= b.y + b.h + tol;
+      if (!inBox) return false;
+      return x <= b.x + tol || x >= b.x + b.w - tol || y <= b.y + tol || y >= b.y + b.h - tol;
+    }
     const inside = x >= b.x - tol && x <= b.x + b.w + tol && y >= b.y - tol && y <= b.y + b.h + tol;
     if (!inside) return false;
+    if (el.type === 'diamond') {
+      const rx = Math.max(b.w / 2, 1);
+      const ry = Math.max(b.h / 2, 1);
+      const d = Math.abs(x - (b.x + rx)) / rx + Math.abs(y - (b.y + ry)) / ry;
+      if (el.fill || el.text) return d <= 1 + tol / Math.min(rx, ry);
+      return Math.abs(d - 1) * Math.min(rx, ry) <= tol;
+    }
     if (el.type === 'text' || el.fill || el.text) return true;
     if (el.type === 'ellipse') {
       const rx = b.w / 2, ry = b.h / 2;
@@ -426,13 +510,27 @@
       }).join('');
     }
 
-    function drawArrowHead(points, stroke, sw, roughness, opts) {
-      const [tx, ty] = points[points.length - 1];
-      let i = points.length - 2;
-      while (i > 0 && Math.hypot(tx - points[i][0], ty - points[i][1]) < 4) i--;
-      const [fx, fy] = points[i];
+    function drawMarker(tip, from, kind, stroke, sw, roughness, opts) {
+      if (!kind || kind === 'none') return '';
+      const [tx, ty] = tip;
+      const [fx, fy] = from;
       const angle = Math.atan2(ty - fy, tx - fx);
       const size = 10 + sw * 2;
+      if (kind === 'dot') {
+        const rad = round(Math.max(4, sw * 2.1));
+        return `<circle cx="${tx}" cy="${ty}" r="${rad}" fill="${stroke}" stroke="${stroke}" stroke-width="1"/>`;
+      }
+      if (kind === 'diamond') {
+        const s = size * 0.7;
+        const backX = tx - Math.cos(angle) * s * 1.6;
+        const backY = ty - Math.sin(angle) * s * 1.6;
+        const midX = (tx + backX) / 2;
+        const midY = (ty + backY) / 2;
+        const px = -Math.sin(angle) * s * 0.6;
+        const py = Math.cos(angle) * s * 0.6;
+        const pts = `${round(tx)},${round(ty)} ${round(midX + px)},${round(midY + py)} ${round(backX)},${round(backY)} ${round(midX - px)},${round(midY - py)}`;
+        return `<polygon points="${pts}" fill="${stroke}" stroke="${stroke}" stroke-width="1"/>`;
+      }
       let out = '';
       for (const side of [-1, 1]) {
         const a = angle + Math.PI - side * 0.45;
@@ -446,7 +544,7 @@
 
     function drawElement(el, color) {
       const stroke = color || el.color;
-      const roughness = el.roughness != null ? el.roughness : 1.1;
+      const roughness = el.roughness != null ? el.roughness : (el.type === 'frame' ? 0 : 1.1);
       const clean = roughness === 0;
       const dashAttr = strokeDashAttr(el.strokeStyle, el.strokeWidth);
       const opts = { seed: el.seed, stroke: stroke, strokeWidth: el.strokeWidth, roughness, bowing: roughness > 0 ? 1 : 0 };
@@ -477,21 +575,73 @@
         } else {
           out = roughPaths(gen.ellipse(el.x + el.w / 2, el.y + el.h / 2, el.w, el.h, opts), fadeFill, dashAttr);
         }
-      } else if (el.type === 'line') {
+      } else if (el.type === 'diamond') {
+        const cx = round(el.x + el.w / 2);
+        const cy = round(el.y + el.h / 2);
+        const verts = [[cx, el.y], [round(el.x + el.w), cy], [cx, round(el.y + el.h)], [el.x, cy]];
         if (clean) {
-          const pts = el.points.map((p) => `${p[0]},${p[1]}`).join(' ');
-          out = `<polyline points="${pts}" stroke="${stroke}" stroke-width="${el.strokeWidth}" fill="none" stroke-linecap="round" stroke-linejoin="round"${dashAttr}/>`;
+          const fill = el.fill ? (color || el.fill) : 'none';
+          const fillOp = fadeFill && el.fill ? ' fill-opacity="0.3"' : '';
+          const pts = verts.map((p) => `${p[0]},${p[1]}`).join(' ');
+          out = `<polygon points="${pts}" stroke="${stroke}" stroke-width="${el.strokeWidth}" fill="${fill}"${fillOp}${dashAttr}/>`;
         } else {
-          out = roughPaths(gen.linearPath(el.points, opts), false, dashAttr);
+          out = roughPaths(gen.polygon(verts, opts), fadeFill, dashAttr);
         }
-      } else if (el.type === 'arrow') {
+      } else if (el.type === 'frame') {
+        const frameStroke = color || (el.color === DEFAULT_COLOR ? '#9ca3af' : el.color);
+        const frameDash = el.strokeStyle ? dashAttr : ' stroke-dasharray="8 5"';
+        const rx = el.radius != null ? Math.min(el.radius, el.w / 2, el.h / 2) : 6;
+        const fill = el.fill ? (color || el.fill) : 'rgba(255,255,255,0.4)';
         if (clean) {
-          const pts = el.points.map((p) => `${p[0]},${p[1]}`).join(' ');
-          out = `<polyline points="${pts}" stroke="${stroke}" stroke-width="${el.strokeWidth}" fill="none" stroke-linecap="round" stroke-linejoin="round"${dashAttr}/>`;
+          out = `<rect x="${el.x}" y="${el.y}" width="${el.w}" height="${el.h}" rx="${rx}" stroke="${frameStroke}" stroke-width="${el.strokeWidth}" fill="${fill}"${frameDash}/>`;
         } else {
-          out = roughPaths(gen.linearPath(el.points, opts), false, dashAttr);
+          const fopts = Object.assign({}, opts, { stroke: frameStroke });
+          out = roughPaths(gen.path(roundedRectPath(el.x, el.y, el.w, el.h, rx), fopts), fadeFill, frameDash);
         }
-        out += drawArrowHead(el.points, stroke, el.strokeWidth, roughness, opts);
+        const title = el.text || 'Frame';
+        const fsize = el.fontSize || 14;
+        const tw = round(Math.max(44, title.length * fsize * 0.6 + 14));
+        const th = round(fsize * 1.4 + 4);
+        out += `<rect x="${el.x}" y="${round(el.y - th - 2)}" width="${tw}" height="${th}" rx="4" fill="${frameStroke}" opacity="0.14"/>`;
+        out += textBlock(title, round(el.x + 7), round(el.y - 6), fsize, color || el.color, 'start', el.fontFamily || 'sans');
+      } else if (el.type === 'line' || el.type === 'arrow') {
+        const geom = connectorGeometry(el);
+        const endKind = el.arrowEnd || (el.type === 'arrow' ? 'arrow' : 'none');
+        const startKind = el.arrowStart || 'none';
+        if (geom.curve) {
+          const { start, ctrl, end } = geom.curve;
+          const d = `M${start[0]} ${start[1]} Q${ctrl[0]} ${ctrl[1]} ${end[0]} ${end[1]}`;
+          if (clean) out = `<path d="${d}" stroke="${stroke}" stroke-width="${el.strokeWidth}" fill="none" stroke-linecap="round"${dashAttr}/>`;
+          else out = roughPaths(gen.path(d, opts), false, dashAttr);
+          out += drawMarker(end, ctrl, endKind, stroke, el.strokeWidth, roughness, opts);
+          out += drawMarker(start, ctrl, startKind, stroke, el.strokeWidth, roughness, opts);
+        } else {
+          if (clean) {
+            const pts = geom.points.map((p) => `${p[0]},${p[1]}`).join(' ');
+            out = `<polyline points="${pts}" stroke="${stroke}" stroke-width="${el.strokeWidth}" fill="none" stroke-linecap="round" stroke-linejoin="round"${dashAttr}/>`;
+          } else {
+            out = roughPaths(gen.linearPath(geom.points, opts), false, dashAttr);
+          }
+          const last = geom.points[geom.points.length - 1];
+          let prevIdx = geom.points.length - 2;
+          while (prevIdx > 0 && Math.hypot(last[0] - geom.points[prevIdx][0], last[1] - geom.points[prevIdx][1]) < 4) prevIdx--;
+          out += drawMarker(last, geom.points[prevIdx], endKind, stroke, el.strokeWidth, roughness, opts);
+          const first = geom.points[0];
+          let nextIdx = 1;
+          while (nextIdx < geom.points.length - 1 && Math.hypot(first[0] - geom.points[nextIdx][0], first[1] - geom.points[nextIdx][1]) < 4) nextIdx++;
+          out += drawMarker(first, geom.points[nextIdx], startKind, stroke, el.strokeWidth, roughness, opts);
+        }
+        if (el.text) {
+          const lines = el.text.split('\n');
+          const longest = Math.max.apply(null, lines.map((l) => l.length));
+          const fsize = el.fontSize || 14;
+          const lw = round(Math.max(24, longest * fsize * 0.58 + 12));
+          const lh = round(lines.length * fsize * 1.25 + 6);
+          const [mx, my] = geom.mid;
+          out += `<rect x="${round(mx - lw / 2)}" y="${round(my - lh / 2)}" width="${lw}" height="${lh}" rx="4" fill="#ffffff" fill-opacity="0.92"/>`;
+          const top = round(my - ((lines.length - 1) * fsize * 1.25) / 2 + fsize * 0.35);
+          out += textBlock(el.text, mx, top, fsize, color || el.color, 'middle', el.fontFamily);
+        }
       } else if (el.type === 'freehand') {
         out = `<path d="${smoothPath(el.points)}" stroke="${stroke}" stroke-width="${el.strokeWidth + 0.5}" fill="none" stroke-linecap="round" stroke-linejoin="round"${dashAttr}/>`;
       } else if (el.type === 'text') {
@@ -501,7 +651,7 @@
         const tx = align === 'center' ? round(b.x + b.w / 2) : align === 'right' ? round(b.x + b.w) : el.x;
         out = textBlock(el.text, tx, round(el.y + el.fontSize), el.fontSize, color || el.color, anchor, el.fontFamily);
       }
-      if (el.text && el.type !== 'text') {
+      if (el.text && BOX_TYPES.has(el.type) && el.type !== 'frame') {
         const lines = el.text.split('\n').length;
         const top = round(el.y + el.h / 2 - ((lines - 1) * el.fontSize * 1.25) / 2 + el.fontSize * 0.35);
         const align = el.textAlign || 'center';
@@ -637,9 +787,9 @@
   }
 
   return {
-    TYPES, FONTS, FONT_NAMES, DEFAULT_FONT, FONT, TEXT_ALIGNS, STROKE_STYLES, FILL_STYLES,
-    COMMENT_COLOR, DEFAULT_COLOR, DEFAULT_LAYER_ID, ELEMENT_KEYS, fontStack,
-    defaultLayers, normalizeLayer, normalizeLayers, elementLayerId, orderedElements,
+    TYPES, BOX_TYPES, FONTS, FONT_NAMES, DEFAULT_FONT, FONT, TEXT_ALIGNS, STROKE_STYLES, FILL_STYLES,
+    CONNECTOR_STYLES, ARROW_HEADS, COMMENT_COLOR, DEFAULT_COLOR, DEFAULT_LAYER_ID, ELEMENT_KEYS, fontStack,
+    defaultLayers, normalizeLayer, normalizeLayers, elementLayerId, orderedElements, connectorGeometry,
     newId, newSeed, normalizeElement, translate, applyOps, bbox, unionBBox, hitTest, topHit, topContaining,
     diffElements, diffStyle, movedGhosts, escapeXml, createRenderer, commentPosition, placeComments, describe,
   };

@@ -244,3 +244,28 @@ test('layers: add, update, reorder, delete, render visibility and opacity', () =
   const errRes = store.applyDraftOps(id, [{ op: 'delete_layer', id: 'default' }]);
   assert.strictEqual(errRes.errors.length, 1);
 });
+
+test('diamond, frame, connectors, arrowheads and duplicate sketch work', () => {
+  const { sketchPng } = require('../lib/render');
+  const r = shared.createRenderer(require('roughjs'));
+  const d = shared.normalizeElement({ id: 'd1', type: 'diamond', x: 0, y: 0, w: 100, h: 80, text: 'OK?', fill: '#fff3bf' });
+  const f = shared.normalizeElement({ id: 'f1', type: 'frame', x: -20, y: -20, w: 300, h: 200, text: 'Checkout' });
+  const a = shared.normalizeElement({ id: 'a1', type: 'arrow', points: [[100, 40], [220, 120]], connector: 'elbow', arrowStart: 'dot', arrowEnd: 'diamond', text: 'yes' });
+  const c = shared.normalizeElement({ id: 'c1', type: 'arrow', points: [[10, 10], [180, 90]], connector: 'curved' });
+  assert.strictEqual(shared.hitTest(d, 50, 40), true);
+  assert.strictEqual(shared.hitTest(f, 10, -30), true); // title tab
+  assert.strictEqual(shared.hitTest(f, 120, 80), false); // interior clicks pass through
+  const svg = r.scene([f, d, a, c]);
+  assert.ok(svg.includes('Checkout'));
+  assert.ok(svg.includes('yes'));
+  assert.ok(svg.includes('<circle'));
+  assert.ok(svg.includes('<polygon'));
+  const png = sketchPng([f, d, a, c]);
+  assert.strictEqual(png.subarray(1, 4).toString(), 'PNG');
+
+  const store = tempStore();
+  const orig = store.create({ title: 'Original', elements: [d, f, a] });
+  const copy = store.duplicate(orig.id);
+  assert.strictEqual(copy.title, 'Original (copy)');
+  assert.strictEqual(store.draft(copy.id).elements.length, 3);
+});
