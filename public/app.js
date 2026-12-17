@@ -34,6 +34,8 @@
   const state = {
     meta: null,
     elements: [],
+    layers: S.defaultLayers(),
+    activeLayerId: S.DEFAULT_LAYER_ID,
     dirty: false,
     versions: [],
     comments: [],
@@ -77,10 +79,40 @@
     return syncChain;
   }
 
+  function ensureActiveLayer() {
+    if (!state.layers.some((l) => l.id === state.activeLayerId)) {
+      const open = state.layers.find((l) => l.visible && !l.locked);
+      state.activeLayerId = (open || state.layers[0]).id;
+    }
+  }
+
+  function activeDrawableLayer() {
+    ensureActiveLayer();
+    const cur = state.layers.find((l) => l.id === state.activeLayerId);
+    if (cur && cur.visible && !cur.locked) return cur;
+    const alt = state.layers.find((l) => l.visible && !l.locked);
+    if (alt) {
+      state.activeLayerId = alt.id;
+      return alt;
+    }
+    return null;
+  }
+
+  function editableElements() {
+    return S.orderedElements(state.elements, state.layers, { onlyVisible: true, onlyUnlocked: true });
+  }
+
+  function visibleElements(list, layerList) {
+    return S.orderedElements(list || state.elements, layerList || state.layers, { onlyVisible: true });
+  }
+
   function applyLocal(ops) {
-    const result = S.applyOps(state.elements, ops);
+    const result = S.applyOps(state.elements, ops, state.layers);
     state.elements = result.elements;
-    for (const id of [...state.selection]) if (!state.elements.some((e) => e.id === id)) state.selection.delete(id);
+    state.layers = result.layers;
+    ensureActiveLayer();
+    const editableIds = new Set(editableElements().map((e) => e.id));
+    for (const id of [...state.selection]) if (!editableIds.has(id)) state.selection.delete(id);
     state.dirty = true;
     return result;
   }
@@ -129,10 +161,13 @@
       const data = await api('GET', base);
       state.meta = data.meta;
       state.elements = data.draft.elements;
+      state.layers = S.normalizeLayers(data.draft.layers);
+      ensureActiveLayer();
       state.dirty = data.draft.dirty;
       state.versions = data.versions;
       state.comments = data.comments;
-      for (const id of [...state.selection]) if (!state.elements.some((e) => e.id === id)) state.selection.delete(id);
+      const editableIds = new Set(editableElements().map((e) => e.id));
+      for (const id of [...state.selection]) if (!editableIds.has(id)) state.selection.delete(id);
       announceNewVersions();
       renderChrome();
       render();
@@ -161,6 +196,22 @@
       return { op: 'update', id: op.id, set };
     }
     if (op.op === 'reorder') return { op: 'reorder', id: op.id, index };
+    if (op.op === 'add_layer') return { op: 'delete_layer', id: op.layer.id };
+    if (op.op === 'update_layer') {
+      const layer = state.layers.find((l) => l.id === op.id);
+      if (!layer) return null;
+      const set = {};
+      for (const key of Object.keys(op.set || {})) set[key] = layer[key];
+      return { op: 'update_layer', id: op.id, set };
+    }
+    if (op.op === 'reorder_layer') {
+      const li = state.layers.findIndex((l) => l.id === op.id);
+      return li >= 0 ? { op: 'reorder_layer', id: op.id, index: li } : null;
+    }
+    if (op.op === 'delete_layer') {
+      const li = state.layers.findIndex((l) => l.id === op.id);
+      return li >= 0 ? { op: 'add_layer', layer: Object.assign({}, state.layers[li]), index: li } : null;
+    }
     return null;
   }
 
@@ -170,7 +221,13 @@
   }
 
   function addElement(input) {
-    const el = S.normalizeElement(input);
+    const layer = activeDrawableLayer();
+    if (!layer) {
+      toast('Unlock or show a layer before drawing.');
+      return null;
+    }
+    const withLayer = Object.assign({ layerId: layer.id }, input);
+    const el = S.normalizeElement(withLayer);
     commit([{ op: 'add', element: el }], [{ op: 'delete', id: el.id }]);
     return el;
   }
@@ -222,7 +279,7 @@
   }
 
   function fit(elements) {
-    const list = elements || displayedElements();
+    const list = elements || visibleElements(displayedElements(), displayedLayers());
     const box = S.unionBBox(list.map(S.bbox));
     const s = size(svg);
     if (!box) {
@@ -236,8 +293,18 @@
 
   // ---------- rendering ----------
 
+  function versionData(n) {
+    return (state.versionCache && state.versionCache[n]) || { elements: [], layers: S.defaultLayers() };
+  }
+
   function versionElements(n) {
-    return (state.versionCache && state.versionCache[n]) || [];
+    return versionData(n).elements;
+  }
+
+  function displayedLayers() {
+    if (state.mode === 'view') return versionData(state.viewVersion).layers;
+    if (state.mode === 'compare') return compareSides().afterLayers;
+    return state.layers;
   }
 
   function displayedElements() {
@@ -263,8 +330,10 @@
 
   function compareSides() {
     const c = state.compare;
-    const side = (ref) => (ref === 'current' ? state.elements : versionElements(ref));
-    return { before: side(c.from), after: side(c.to) };
+    const side = (ref) => (ref === 'current' ? { elements: state.elements, layers: state.layers } : versionData(ref));
+    const before = side(c.from);
+    const after = side(c.to);
+    return { before: before.elements, after: after.elements, beforeLayers: before.layers, afterLayers: after.layers };
   }
 
   function render() {
@@ -274,10 +343,20 @@
     layers.contentB.innerHTML = '';
     if (state.mode === 'compare') return renderCompare();
     const elements = displayedElements();
-    layers.content.innerHTML = renderer.scene(elements);
+    const activeLayers = displayedLayers();
+    layers.content.innerHTML = renderer.scene(elements, { layers: activeLayers });
     if (state.mode === 'edit') {
       renderOverlay(elements);
-      const comments = S.placeComments(state.comments, elements).filter((c) => state.showResolved || !isResolved(c));
+      const hiddenLayerIds = new Set(activeLayers.filter((l) => !l.visible).map((l) => l.id));
+      const fallbackId = activeLayers[0].id;
+      const comments = S.placeComments(state.comments, elements).filter((c) => {
+        if (!state.showResolved && isResolved(c)) return false;
+        if (c.elementId) {
+          const target = elements.find((e) => e.id === c.elementId);
+          if (target && hiddenLayerIds.has(target.layerId || fallbackId)) return false;
+        }
+        return true;
+      });
       layers.pins.innerHTML = comments.map((c) => renderer.commentPin(c, c.n, isResolved(c))).join('');
       if (state.activeComment) {
         const pin = layers.pins.querySelector(`[data-comment="${CSS.escape(state.activeComment)}"]`);
@@ -288,17 +367,18 @@
   }
 
   function renderCompare() {
-    const { before, after } = compareSides();
+    const { before, after, beforeLayers, afterLayers } = compareSides();
     const diff = S.diffElements(before, after);
     if (state.compare.layout === 'overlay') {
-      layers.content.innerHTML = renderer.scene(after, { removed: diff.removed, ghosts: S.movedGhosts(diff), styleFor: S.diffStyle(diff) });
+      layers.content.innerHTML = renderer.scene(after, { layers: afterLayers, removed: diff.removed, ghosts: S.movedGhosts(diff), styleFor: S.diffStyle(diff) });
     } else {
       const removedIds = new Set(diff.removed.map((e) => e.id));
       const changedIds = new Set(diff.changed.map((c) => c.id));
       layers.content.innerHTML = renderer.scene(before, {
+        layers: beforeLayers,
         styleFor: (el) => (removedIds.has(el.id) ? { color: '#dc2626' } : changedIds.has(el.id) ? { color: '#ea580c' } : { opacity: 0.45 }),
       });
-      layers.contentB.innerHTML = renderer.scene(after, { styleFor: S.diffStyle(diff) });
+      layers.contentB.innerHTML = renderer.scene(after, { layers: afterLayers, styleFor: S.diffStyle(diff) });
     }
     const summary = $('compare-summary');
     if (summary) summary.textContent = `${diff.added.length} added · ${diff.changed.length} changed · ${diff.removed.length} removed`;
@@ -385,8 +465,10 @@
       $('source').title = source.commentId ? `Drawn for review comment #${source.commentId} in ${source.root || source.repo}` : `Attached to the code review of ${source.root || source.repo}`;
     }
     $('comment-count').textContent = open || '';
+    if ($('layer-count')) $('layer-count').textContent = state.layers.length > 1 ? state.layers.length : '';
     $('version-count').textContent = head || '';
     renderComments();
+    renderLayers();
     renderVersions();
     renderModeBar();
   }
@@ -719,6 +801,14 @@
         children.push(h('label', { class: 'field' }, h('span', { text: el.type === 'text' ? 'Text' : 'Caption' }), text));
       }
     }
+    if (els.length && state.layers.length > 1) {
+      const firstLid = S.elementLayerId(els[0], state.layers);
+      const layerSel = h('select', { title: 'Move selection to layer' },
+        ...state.layers.slice().reverse().map((l) => h('option', { value: l.id, text: l.name })));
+      layerSel.value = firstLid;
+      layerSel.addEventListener('change', () => moveSelectionToLayer(layerSel.value));
+      children.push(h('label', { class: 'field' }, h('span', { text: 'Layer' }), layerSel));
+    }
     if (els.length >= 2) {
       children.push(h('div', { class: 'prop-group' },
         h('div', { class: 'prop-label' }, h('span', { text: 'Align' })),
@@ -794,6 +884,136 @@
     change([...state.selection].map((id) => ({ op: 'delete', id })));
     state.selection.clear();
     render();
+  }
+
+  function moveSelectionToLayer(layerId) {
+    if (!state.selection.size) return;
+    const targetVal = layerId === S.DEFAULT_LAYER_ID ? null : layerId;
+    change(selectedElements().map((e) => ({ op: 'update', id: e.id, set: { layerId: targetVal } })));
+    state.activeLayerId = layerId;
+    renderLayers();
+  }
+
+  function addLayer() {
+    if (state.mode !== 'edit') return;
+    const layer = S.normalizeLayer({ id: S.newId('l'), name: `Layer ${state.layers.length + 1}` });
+    commit([{ op: 'add_layer', layer }], [{ op: 'delete_layer', id: layer.id }]);
+    state.activeLayerId = layer.id;
+    renderLayers();
+  }
+
+  function deleteLayer(layerId) {
+    if (state.layers.length <= 1) return;
+    const li = state.layers.findIndex((l) => l.id === layerId);
+    if (li < 0) return;
+    const layer = Object.assign({}, state.layers[li]);
+    const oldFallback = state.layers[0].id;
+    const affected = state.elements.filter((e) => (e.layerId || oldFallback) === layerId).map((e) => ({ id: e.id, prev: e.layerId === undefined ? null : e.layerId }));
+    const inverse = [{ op: 'add_layer', layer, index: li }];
+    for (const a of affected) inverse.push({ op: 'update', id: a.id, set: { layerId: a.prev } });
+    commit([{ op: 'delete_layer', id: layerId }], inverse);
+  }
+
+  function renderLayers() {
+    const list = $('layer-list');
+    if (!list) return;
+    ensureActiveLayer();
+    const fallbackId = state.layers[0].id;
+    const counts = new Map(state.layers.map((l) => [l.id, 0]));
+    for (const el of state.elements) {
+      const lid = el.layerId && counts.has(el.layerId) ? el.layerId : fallbackId;
+      counts.set(lid, counts.get(lid) + 1);
+    }
+    const items = state.layers.slice().reverse().map((layer, revIdx) => {
+      const idx = state.layers.length - 1 - revIdx;
+      const isActive = layer.id === state.activeLayerId;
+      const nameNode = h('span', { class: 'layer-name', text: layer.name, title: 'Double-click to rename' });
+      const startRename = (e) => {
+        e.stopPropagation();
+        const input = h('input', { type: 'text', class: 'layer-name-input', value: layer.name, maxlength: 80 });
+        const finish = (save) => {
+          const next = input.value.trim();
+          if (save && next && next !== layer.name) change([{ op: 'update_layer', id: layer.id, set: { name: next } }]);
+          else renderLayers();
+        };
+        input.addEventListener('blur', () => finish(true));
+        input.addEventListener('keydown', (ke) => {
+          if (ke.key === 'Enter') { ke.preventDefault(); input.blur(); }
+          if (ke.key === 'Escape') { ke.preventDefault(); finish(false); }
+          ke.stopPropagation();
+        });
+        nameNode.replaceWith(input);
+        input.focus();
+        input.select();
+      };
+      nameNode.addEventListener('dblclick', startRename);
+      const count = counts.get(layer.id) || 0;
+      const head = h('div', { class: 'layer-head' },
+        nameNode,
+        h('span', { class: 'muted', text: count ? String(count) : '' }),
+        h('button', {
+          type: 'button',
+          class: `layer-icon${layer.visible ? ' on' : ''}`,
+          title: layer.visible ? 'Hide layer' : 'Show layer',
+          text: layer.visible ? '👁' : '◌',
+          onclick: (e) => { e.stopPropagation(); change([{ op: 'update_layer', id: layer.id, set: { visible: !layer.visible } }]); },
+        }),
+        h('button', {
+          type: 'button',
+          class: `layer-icon${layer.locked ? ' on' : ''}`,
+          title: layer.locked ? 'Unlock layer' : 'Lock layer',
+          text: layer.locked ? '🔒' : '🔓',
+          onclick: (e) => { e.stopPropagation(); change([{ op: 'update_layer', id: layer.id, set: { locked: !layer.locked } }]); },
+        }),
+        idx < state.layers.length - 1 ? h('button', {
+          type: 'button',
+          class: 'layer-icon',
+          title: 'Move layer up',
+          text: '↑',
+          onclick: (e) => { e.stopPropagation(); change([{ op: 'reorder_layer', id: layer.id, to: 'forward' }]); },
+        }) : null,
+        idx > 0 ? h('button', {
+          type: 'button',
+          class: 'layer-icon',
+          title: 'Move layer down',
+          text: '↓',
+          onclick: (e) => { e.stopPropagation(); change([{ op: 'reorder_layer', id: layer.id, to: 'backward' }]); },
+        }) : null,
+        state.layers.length > 1 ? h('button', {
+          type: 'button',
+          class: 'layer-icon danger',
+          title: 'Delete layer (elements move to another layer)',
+          text: '✕',
+          onclick: (e) => { e.stopPropagation(); deleteLayer(layer.id); },
+        }) : null);
+
+      let meta = null;
+      if (isActive) {
+        const pct = Math.round((layer.opacity == null ? 1 : layer.opacity) * 100);
+        const slider = h('input', { type: 'range', min: 10, max: 100, step: 5, value: pct, title: 'Layer opacity' });
+        const val = h('span', { class: 'prop-val', text: `${pct}%` });
+        slider.addEventListener('click', (e) => e.stopPropagation());
+        slider.addEventListener('input', (e) => {
+          e.stopPropagation();
+          const op = Math.round(Number(slider.value)) / 100;
+          val.textContent = `${Math.round(op * 100)}%`;
+        });
+        slider.addEventListener('change', (e) => {
+          e.stopPropagation();
+          const op = Math.round(Number(slider.value)) / 100;
+          change([{ op: 'update_layer', id: layer.id, set: { opacity: op } }]);
+        });
+        meta = h('div', { class: 'layer-meta' }, h('span', { class: 'muted', text: 'Opacity' }), slider, val);
+      }
+
+      const row = h('div', { class: `layer-item${isActive ? ' active' : ''}${layer.visible ? '' : ' is-hidden'}` }, head, meta);
+      row.addEventListener('click', () => {
+        state.activeLayerId = layer.id;
+        renderLayers();
+      });
+      return row;
+    });
+    list.replaceChildren(...items);
   }
 
   // ---------- comments ----------
@@ -904,7 +1124,8 @@
   }
 
   function openComment(x, y) {
-    const hit = S.topHit(state.elements, x, y, 4 / state.view.zoom) || S.topContaining(state.elements, x, y);
+    const vis = visibleElements();
+    const hit = S.topHit(vis, x, y, 4 / state.view.zoom) || S.topContaining(vis, x, y);
     commentDraft = { x: Math.round(x), y: Math.round(y), elementId: hit ? hit.id : undefined };
     const pop = $('comment-popover');
     const [sx, sy] = toScreen(x, y);
@@ -927,7 +1148,10 @@
 
   async function loadVersion(n) {
     state.versionCache = state.versionCache || {};
-    if (!state.versionCache[n]) state.versionCache[n] = (await api('GET', `${base}/versions/${n}`)).elements;
+    if (!state.versionCache[n]) {
+      const v = await api('GET', `${base}/versions/${n}`);
+      state.versionCache[n] = { elements: v.elements, layers: S.normalizeLayers(v.layers) };
+    }
     return state.versionCache[n];
   }
 
@@ -1066,6 +1290,7 @@
   function selectTab(name) {
     for (const btn of document.querySelectorAll('[data-tab]')) btn.classList.toggle('active', btn.dataset.tab === name);
     $('tab-comments').hidden = name !== 'comments';
+    if ($('tab-layers')) $('tab-layers').hidden = name !== 'layers';
     $('tab-versions').hidden = name !== 'versions';
   }
 
@@ -1238,7 +1463,12 @@
       dx = Math.round(targetPos[0] - (union.x + union.w / 2));
       dy = Math.round(targetPos[1] - (union.y + union.h / 2));
     }
-    const copies = items.map((el) => S.normalizeElement(Object.assign(S.translate(el, dx, dy), { id: undefined, seed: undefined })));
+    const layer = activeDrawableLayer();
+    if (!layer) {
+      toast('Unlock or show a layer before pasting.');
+      return;
+    }
+    const copies = items.map((el) => S.normalizeElement(Object.assign(S.translate(el, dx, dy), { id: undefined, seed: undefined, layerId: layer.id })));
     commit(copies.map((element) => ({ op: 'add', element })), copies.map((el) => ({ op: 'delete', id: el.id })));
     setTool('select');
     state.selection = new Set(copies.map((e) => e.id));
@@ -1308,7 +1538,7 @@
     evt.preventDefault();
     const [wx, wy] = toWorld(evt, svg);
     lastPointerWorld = [wx, wy];
-    const hit = S.topHit(state.elements, wx, wy, 4 / state.view.zoom);
+    const hit = S.topHit(editableElements(), wx, wy, 4 / state.view.zoom);
     if (hit && !state.selection.has(hit.id)) {
       state.tool = 'select';
       state.selection = new Set([hit.id]);
@@ -1346,7 +1576,7 @@
         item('Paste', '⌘V', () => pasteFromLocal([wx, wy])),
         item('Select all', '⌘A', () => {
           setTool('select');
-          state.selection = new Set(state.elements.map((e) => e.id));
+          state.selection = new Set(editableElements().map((e) => e.id));
           render();
         }),
         h('hr'),
@@ -1452,7 +1682,7 @@
         }
         return;
       }
-      const hit = S.topHit(state.elements, x, y, tolerance);
+      const hit = S.topHit(editableElements(), x, y, tolerance);
       if (hit) {
         if (evt.shiftKey) {
           if (state.selection.has(hit.id)) state.selection.delete(hit.id);
@@ -1475,7 +1705,7 @@
       const start = state.snapGrid ? snapPoint(x, y) : [x, y];
       gesture = { kind: 'shape', start, draft: null, type: tool };
     } else if (tool === 'text') {
-      const hit = S.topHit(state.elements, x, y, tolerance);
+      const hit = S.topHit(editableElements(), x, y, tolerance);
       target.releasePointerCapture(evt.pointerId);
       evt.preventDefault();
       if (hit && ['text', 'rect', 'ellipse'].includes(hit.type)) openText(x, y, hit);
@@ -1488,7 +1718,7 @@
       return;
     } else if (tool === 'eraser') {
       gesture = { kind: 'erase', hits: new Set() };
-      const hit = S.topHit(state.elements, x, y, 6 / state.view.zoom);
+      const hit = S.topHit(editableElements(), x, y, 6 / state.view.zoom);
       if (hit) gesture.hits.add(hit.id);
     }
     render();
@@ -1569,7 +1799,7 @@
         dy = snapCoord(gesture.baseBox.y + dy) - gesture.baseBox.y;
       } else if (!evt.altKey && gesture.baseBox) {
         const moved = { x: gesture.baseBox.x + dx, y: gesture.baseBox.y + dy, w: gesture.baseBox.w, h: gesture.baseBox.h };
-        const others = state.elements.filter((e) => !state.selection.has(e.id));
+        const others = visibleElements().filter((e) => !state.selection.has(e.id));
         const snap = computeSmartGuides(moved, others, 6 / state.view.zoom);
         dx = Math.round((dx + snap.dx) * 10) / 10;
         dy = Math.round((dy + snap.dy) * 10) / 10;
@@ -1604,7 +1834,7 @@
       return;
     }
     if (gesture.kind === 'erase') {
-      const hit = S.topHit(state.elements.filter((e) => !gesture.hits.has(e.id)), x, y, 6 / state.view.zoom);
+      const hit = S.topHit(editableElements().filter((e) => !gesture.hits.has(e.id)), x, y, 6 / state.view.zoom);
       if (hit) {
         gesture.hits.add(hit.id);
         render();
@@ -1638,7 +1868,7 @@
     } else if (g.kind === 'marquee') {
       const box = normRect(g.start, g.end);
       if (box.w > 2 || box.h > 2) {
-        for (const el of state.elements) {
+        for (const el of editableElements()) {
           const b = S.bbox(el);
           if (!(b.x + b.w < box.x || b.x > box.x + box.w || b.y + b.h < box.y || b.y > box.y + box.h)) state.selection.add(el.id);
         }
@@ -1656,7 +1886,7 @@
   function onDoubleClick(evt) {
     if (state.mode !== 'edit' || state.tool !== 'select') return;
     const [x, y] = toWorld(evt);
-    const hit = S.topHit(state.elements, x, y, 4 / state.view.zoom);
+    const hit = S.topHit(editableElements(), x, y, 4 / state.view.zoom);
     if (hit && ['text', 'rect', 'ellipse'].includes(hit.type)) openText(x, y, hit);
     else if (!hit) openText(x, y, null);
   }
@@ -1704,7 +1934,7 @@
     if (mod && evt.key.toLowerCase() === 'a' && state.mode === 'edit') {
       evt.preventDefault();
       setTool('select');
-      state.selection = new Set(state.elements.map((e) => e.id));
+      state.selection = new Set(editableElements().map((e) => e.id));
       render();
       return;
     }
@@ -2109,6 +2339,7 @@
     });
 
     for (const btn of document.querySelectorAll('[data-tab]')) btn.addEventListener('click', () => selectTab(btn.dataset.tab));
+    if ($('add-layer')) $('add-layer').addEventListener('click', addLayer);
     $('show-resolved').addEventListener('change', (evt) => {
       state.showResolved = evt.target.checked;
       renderComments();

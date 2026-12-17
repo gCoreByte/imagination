@@ -61,6 +61,19 @@ test('MCP tools: create, read with a picture, edit, compare, comment', async () 
     const edited = await call('edit_sketch', { sketch: created.id, message: 'Add CTA', ops: [{ op: 'add', element: { type: 'rect', x: 20, y: 120, w: 80, h: 30, text: 'Buy' } }] });
     assert.strictEqual(JSON.parse(edited.content[0].text).version, 2);
 
+    const layered = await call('edit_sketch', {
+      sketch: created.id,
+      message: 'Add overlay layer',
+      ops: [
+        { op: 'add_layer', layer: { id: 'overlay', name: 'Overlay' } },
+        { op: 'add', element: { id: 'modal', type: 'rect', x: 10, y: 10, w: 100, h: 60, layerId: 'overlay' } },
+      ],
+    });
+    assert.strictEqual(JSON.parse(layered.content[0].text).version, 3);
+    const readLayered = JSON.parse((await call('read_sketch', { sketch: created.id })).content[0].text);
+    assert.strictEqual(readLayered.layers.length, 2);
+    assert.strictEqual(readLayered.layers[1].name, 'Overlay');
+
     const compared = JSON.parse((await call('compare_versions', { sketch: created.id, from: 1, to: 2 })).content[0].text);
     assert.strictEqual(compared.added.length, 1);
 

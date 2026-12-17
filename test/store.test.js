@@ -195,3 +195,52 @@ test('reorder supports forward, backward, front, back and exact index', () => {
   const restored = shared.applyOps(front, [{ op: 'reorder', id: 'b', index: 1 }]).elements;
   assert.deepStrictEqual(ids(restored), ['a', 'b', 'c', 'd']);
 });
+
+test('layers: add, update, reorder, delete, render visibility and opacity', () => {
+  const store = tempStore();
+  const { id } = store.create({ title: 'Layered' });
+  assert.strictEqual(store.draft(id).layers.length, 1);
+  assert.strictEqual(store.draft(id).layers[0].id, 'default');
+
+  const res = store.applyDraftOps(id, [
+    { op: 'add_layer', layer: { id: 'l2', name: 'Modal', opacity: 0.8 } },
+    { op: 'add', element: { id: 'base', type: 'rect', x: 0, y: 0, w: 100, h: 100 } },
+    { op: 'add', element: { id: 'dialog', type: 'rect', x: 20, y: 20, w: 60, h: 60, layerId: 'l2' } },
+  ]);
+  assert.deepStrictEqual(res.errors, []);
+  let draft = store.draft(id);
+  assert.deepStrictEqual(draft.layers.map((l) => l.id), ['default', 'l2']);
+
+  const r = shared.createRenderer(require('roughjs'));
+  const svgAll = r.scene(draft.elements, { layers: draft.layers });
+  assert.ok(svgAll.includes('data-layer="default"'));
+  assert.ok(svgAll.includes('data-layer="l2" opacity="0.8"'));
+
+  // Hide l2 -> omitted from rendered scene and visible elements
+  store.applyDraftOps(id, [{ op: 'update_layer', id: 'l2', set: { visible: false } }]);
+  draft = store.draft(id);
+  const svgHidden = r.scene(draft.elements, { layers: draft.layers });
+  assert.ok(!svgHidden.includes('data-id="dialog"'));
+  assert.deepStrictEqual(shared.orderedElements(draft.elements, draft.layers, { onlyVisible: true }).map((e) => e.id), ['base']);
+
+  // Lock default -> omitted from unlocked elements
+  store.applyDraftOps(id, [{ op: 'update_layer', id: 'default', set: { locked: true } }]);
+  draft = store.draft(id);
+  assert.deepStrictEqual(shared.orderedElements(draft.elements, draft.layers, { onlyVisible: true, onlyUnlocked: true }), []);
+
+  // Reorder and commit/restore preserve layers
+  store.applyDraftOps(id, [{ op: 'reorder_layer', id: 'l2', to: 'back' }]);
+  store.commit(id, { message: 'layered v1' });
+  assert.deepStrictEqual(store.version(id, 1).layers.map((l) => l.id), ['l2', 'default']);
+
+  // Deleting a layer moves its elements to the remaining layer by default
+  store.applyDraftOps(id, [{ op: 'delete_layer', id: 'l2' }]);
+  draft = store.draft(id);
+  assert.strictEqual(draft.layers.length, 1);
+  assert.strictEqual(draft.elements.length, 2);
+  assert.strictEqual(draft.elements.find((e) => e.id === 'dialog').layerId, undefined);
+
+  // Cannot delete the last layer
+  const errRes = store.applyDraftOps(id, [{ op: 'delete_layer', id: 'default' }]);
+  assert.strictEqual(errRes.errors.length, 1);
+});

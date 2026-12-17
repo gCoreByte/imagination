@@ -21,12 +21,64 @@
   const FILL_STYLES = ['hachure', 'solid', 'cross-hatch', 'dots'];
   const DEFAULT_COLOR = '#1e1e1e';
   const COMMENT_COLOR = '#dc2626';
+  const DEFAULT_LAYER_ID = 'default';
   const ELEMENT_KEYS = [
     'id', 'type', 'x', 'y', 'w', 'h', 'points', 'text',
     'fontSize', 'fontFamily', 'textAlign',
     'color', 'fill', 'fillStyle', 'strokeWidth', 'strokeStyle',
-    'opacity', 'roughness', 'radius', 'label', 'seed',
+    'opacity', 'roughness', 'radius', 'layerId', 'label', 'seed',
   ];
+
+  function defaultLayers() {
+    return [{ id: DEFAULT_LAYER_ID, name: 'Layer 1', visible: true, locked: false, opacity: 1 }];
+  }
+
+  function normalizeLayer(input, fallbackName) {
+    if (!input || typeof input !== 'object') throw new Error('Layer must be an object');
+    const id = typeof input.id === 'string' && input.id.trim() ? input.id.trim().slice(0, 64) : newId('l');
+    const name = typeof input.name === 'string' && input.name.trim() ? input.name.trim().slice(0, 80) : (fallbackName || 'Layer');
+    const visible = input.visible !== false;
+    const locked = Boolean(input.locked);
+    const op = input.opacity == null ? 1 : Math.max(0.05, Math.min(1, Math.round(num(input.opacity, 1) * 100) / 100));
+    return { id, name, visible, locked, opacity: op };
+  }
+
+  function normalizeLayers(list) {
+    if (!Array.isArray(list) || !list.length) return defaultLayers();
+    const seen = new Set();
+    const out = [];
+    list.forEach((item, i) => {
+      const l = normalizeLayer(item, `Layer ${i + 1}`);
+      if (!seen.has(l.id)) {
+        seen.add(l.id);
+        out.push(l);
+      }
+    });
+    return out.length ? out : defaultLayers();
+  }
+
+  function elementLayerId(el, layers) {
+    const list = normalizeLayers(layers);
+    if (el.layerId && list.some((l) => l.id === el.layerId)) return el.layerId;
+    return list[0].id;
+  }
+
+  function orderedElements(elements, layers, { onlyVisible = false, onlyUnlocked = false } = {}) {
+    const list = normalizeLayers(layers);
+    const byLayer = new Map(list.map((l) => [l.id, []]));
+    const fallbackId = list[0].id;
+    for (const el of elements || []) {
+      const lid = el.layerId && byLayer.has(el.layerId) ? el.layerId : fallbackId;
+      byLayer.get(lid).push(el);
+    }
+    const out = [];
+    for (const layer of list) {
+      if (onlyVisible && !layer.visible) continue;
+      if (onlyUnlocked && layer.locked) continue;
+      for (const el of byLayer.get(layer.id)) out.push(el);
+    }
+    return out;
+  }
 
   function newId(prefix) {
     const rand = Math.random().toString(36).slice(2, 8);
@@ -107,6 +159,9 @@
       const op = Math.max(0.05, Math.min(1, Math.round(num(input.opacity, 1) * 100) / 100));
       if (op < 1) el.opacity = op;
     }
+    if (typeof input.layerId === 'string' && input.layerId.trim() && input.layerId.trim() !== DEFAULT_LAYER_ID) {
+      el.layerId = input.layerId.trim().slice(0, 64);
+    }
     if (typeof input.label === 'string' && input.label.trim()) el.label = input.label.trim().slice(0, 200);
     el.seed = Number.isInteger(input.seed) && input.seed > 0 ? input.seed : newSeed();
     return el;
@@ -122,8 +177,9 @@
     return out;
   }
 
-  function applyOps(elements, ops) {
-    let list = elements.slice();
+  function applyOps(elements, ops, layersInput) {
+    let list = (elements || []).slice();
+    let layers = normalizeLayers(layersInput);
     const errors = [];
     const touched = [];
     (ops || []).forEach((op, index) => {
@@ -167,14 +223,57 @@
             list.push(el);
           }
           touched.push(op.id);
+        } else if (op.op === 'add_layer') {
+          const layer = normalizeLayer(op.layer || {}, `Layer ${layers.length + 1}`);
+          if (layers.some((l) => l.id === layer.id)) throw new Error(`Layer ${layer.id} already exists`);
+          if (Number.isInteger(op.index) && op.index >= 0 && op.index < layers.length) layers.splice(op.index, 0, layer);
+          else layers.push(layer);
+          touched.push(layer.id);
+        } else if (op.op === 'update_layer') {
+          const li = layers.findIndex((l) => l.id === op.id);
+          if (li < 0) throw new Error(`No layer with id ${op.id}`);
+          const set = Object.assign({}, op.set || {});
+          delete set.id;
+          layers[li] = normalizeLayer(Object.assign({}, layers[li], set, { id: layers[li].id }), layers[li].name);
+          touched.push(op.id);
+        } else if (op.op === 'reorder_layer') {
+          const li = layers.findIndex((l) => l.id === op.id);
+          if (li < 0) throw new Error(`No layer with id ${op.id}`);
+          const [layer] = layers.splice(li, 1);
+          if (Number.isInteger(op.index)) layers.splice(Math.max(0, Math.min(layers.length, op.index)), 0, layer);
+          else if (op.to === 'back') layers.unshift(layer);
+          else if (op.to === 'forward') layers.splice(Math.min(layers.length, li + 1), 0, layer);
+          else if (op.to === 'backward') layers.splice(Math.max(0, li - 1), 0, layer);
+          else layers.push(layer);
+          touched.push(op.id);
+        } else if (op.op === 'delete_layer') {
+          const li = layers.findIndex((l) => l.id === op.id);
+          if (li < 0) throw new Error(`No layer with id ${op.id}`);
+          if (layers.length <= 1) throw new Error('Cannot delete the only layer');
+          const oldFallback = layers[0].id;
+          layers.splice(li, 1);
+          const fallback = layers[Math.max(0, li - 1)].id;
+          if (op.deleteElements) {
+            list = list.filter((e) => (e.layerId || oldFallback) !== op.id);
+          } else {
+            list = list.map((e) => {
+              const lid = e.layerId || oldFallback;
+              if (lid !== op.id) return e;
+              const copy = Object.assign({}, e);
+              if (fallback === DEFAULT_LAYER_ID) delete copy.layerId;
+              else copy.layerId = fallback;
+              return copy;
+            });
+          }
+          touched.push(op.id);
         } else {
-          throw new Error(`Unknown op "${op.op}". Use add, update, move, delete or reorder`);
+          throw new Error(`Unknown op "${op.op}". Use add, update, move, delete, reorder, add_layer, update_layer, reorder_layer or delete_layer`);
         }
       } catch (err) {
-        errors.push({ index, op: op && op.op, id: op && (op.id || (op.element && op.element.id)), error: err.message });
+        errors.push({ index, op: op && op.op, id: op && (op.id || (op.element && op.element.id) || (op.layer && op.layer.id)), error: err.message });
       }
     });
-    return { elements: list, errors, touched };
+    return { elements: list, layers, errors, touched };
   }
 
   function bbox(el) {
@@ -443,13 +542,36 @@
       const parts = [];
       for (const el of o.ghosts || []) parts.push(element(el, { color: '#ea580c', opacity: 0.25, dashed: true }));
       for (const el of o.removed || []) parts.push(element(el, { color: '#dc2626', opacity: 0.55, dashed: true }));
-      for (const el of elements) {
-        const style = o.styleFor ? o.styleFor(el) : null;
-        parts.push(element(el, style || {}));
+      if (o.layers && o.layers.length) {
+        const layers = normalizeLayers(o.layers);
+        const byLayer = new Map(layers.map((l) => [l.id, []]));
+        const fallbackId = layers[0].id;
+        for (const el of elements) {
+          const lid = el.layerId && byLayer.has(el.layerId) ? el.layerId : fallbackId;
+          byLayer.get(lid).push(el);
+        }
+        for (const layer of layers) {
+          if (!layer.visible) continue;
+          const group = byLayer.get(layer.id).map((el) => element(el, (o.styleFor ? o.styleFor(el) : null) || {})).join('');
+          if (!group) continue;
+          const op = layer.opacity < 1 ? ` opacity="${layer.opacity}"` : '';
+          parts.push(`<g data-layer="${escapeXml(layer.id)}"${op}>${group}</g>`);
+        }
+      } else {
+        for (const el of elements) {
+          const style = o.styleFor ? o.styleFor(el) : null;
+          parts.push(element(el, style || {}));
+        }
       }
+      const hiddenLayerIds = o.layers ? new Set(normalizeLayers(o.layers).filter((l) => !l.visible).map((l) => l.id)) : null;
+      const fallbackLayerId = o.layers ? normalizeLayers(o.layers)[0].id : null;
       for (const c of o.comments || []) {
         const resolved = c.status === 'resolved';
         if (resolved && !o.showResolved) continue;
+        if (hiddenLayerIds && c.elementId) {
+          const target = elements.find((e) => e.id === c.elementId);
+          if (target && hiddenLayerIds.has(target.layerId || fallbackLayerId)) continue;
+        }
         parts.push(commentPin(c, c.n, resolved));
       }
       return parts.join('');
@@ -457,7 +579,8 @@
 
     function document(elements, options) {
       const o = options || {};
-      const boxes = elements.concat(o.removed || [], o.ghosts || []).map(bbox);
+      const vis = o.layers ? orderedElements(elements, o.layers, { onlyVisible: true }) : elements;
+      const boxes = vis.concat(o.removed || [], o.ghosts || []).map(bbox);
       for (const c of o.comments || []) if (c.status !== 'resolved' || o.showResolved) boxes.push({ x: c.x - 14, y: c.y - 36, w: 28, h: 36 });
       const box = unionBBox(boxes) || { x: 0, y: 0, w: 400, h: 300 };
       const pad = o.padding == null ? 30 : o.padding;
@@ -515,7 +638,8 @@
 
   return {
     TYPES, FONTS, FONT_NAMES, DEFAULT_FONT, FONT, TEXT_ALIGNS, STROKE_STYLES, FILL_STYLES,
-    COMMENT_COLOR, DEFAULT_COLOR, ELEMENT_KEYS, fontStack,
+    COMMENT_COLOR, DEFAULT_COLOR, DEFAULT_LAYER_ID, ELEMENT_KEYS, fontStack,
+    defaultLayers, normalizeLayer, normalizeLayers, elementLayerId, orderedElements,
     newId, newSeed, normalizeElement, translate, applyOps, bbox, unionBBox, hitTest, topHit, topContaining,
     diffElements, diffStyle, movedGhosts, escapeXml, createRenderer, commentPosition, placeComments, describe,
   };

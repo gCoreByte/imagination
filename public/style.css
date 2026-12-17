@@ -184,6 +184,19 @@ textarea { resize: vertical; width: 100%; }
 .version > div:first-child { display: flex; gap: 6px; align-items: center; }
 .version p { margin: 4px 0 0; color: var(--text); line-height: 1.4; }
 
+.layer-bar { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+.layer-item { border: 1px solid var(--line); border-radius: var(--radius); padding: 7px 8px; margin-bottom: 6px; cursor: pointer; background: var(--panel); }
+.layer-item.active { border-color: var(--accent); background: var(--accent-soft); }
+.layer-item.is-hidden { opacity: 0.55; }
+.layer-head { display: flex; align-items: center; gap: 4px; }
+.layer-name { flex: 1; font-weight: 500; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.layer-name-input { flex: 1; min-width: 0; padding: 2px 5px; font-size: 13px; }
+.layer-icon { border: 0; background: none; padding: 2px 4px; font-size: 13px; color: var(--muted); border-radius: 4px; }
+.layer-icon:hover { background: rgba(0, 0, 0, 0.06); color: var(--text); }
+.layer-icon.on { color: var(--accent); }
+.layer-meta { display: flex; align-items: center; gap: 6px; margin-top: 5px; }
+.layer-meta input[type="range"] { flex: 1; accent-color: var(--accent); }
+
 .toasts { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; gap: 8px; z-index: 20; }
 .toast { background: #1f2328; color: #fff; padding: 8px 10px 8px 14px; border-radius: var(--radius); display: flex; align-items: center; gap: 8px; box-shadow: 0 6px 20px rgba(0, 0, 0, 0.2); }
 .toast button.link { color: #c7d2fe; }
