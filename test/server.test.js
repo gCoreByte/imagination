@@ -21,7 +21,7 @@ async function withServer(fn) {
 }
 
 function mcp(base, token, method, params) {
-  return fetch(`${base}/mcp?agent=claude`, {
+  return fetch(`${base}/mcp?agent=tester`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', Authorization: `Bearer ${token}` },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
@@ -65,7 +65,7 @@ test('MCP tools: create, read with a picture, edit, compare, comment', async () 
     assert.strictEqual(compared.added.length, 1);
 
     const comment = JSON.parse((await call('add_comment', { sketch: created.id, text: 'Make it bigger', element_id: 'hero', kind: 'suggestion' })).content[0].text);
-    assert.strictEqual(comment.comment.author, 'claude');
+    assert.strictEqual(comment.comment.author, 'tester');
     assert.strictEqual(comment.comment.kind, 'suggestion');
 
     const fromCodex = await fetch(`${base}/mcp`, {
@@ -98,7 +98,7 @@ test('UI ops endpoint applies drawing and saves versions', async () => {
   });
 });
 
-test('UI comments use the redline model and Claude routes answer', async () => {
+test('UI comments use the redline model and agent routes answer', async () => {
   await withServer(async ({ app, base }) => {
     const headers = { 'Content-Type': 'application/json', 'X-Imagination-Token': app.token };
     const req = (method, url, body) => fetch(`${base}${url}`, { method, headers, body: body && JSON.stringify(body) }).then(async (r) => ({ status: r.status, body: await r.json() }));
@@ -107,11 +107,12 @@ test('UI comments use the redline model and Claude routes answer', async () => {
     assert.strictEqual(c.author, 'reviewer');
     const { body: updated } = await req('PATCH', `/api/sketches/${meta.id}/comments/${c.id}`, { reply: 'Why?', status: 'resolved' });
     assert.deepStrictEqual([updated.status, updated.replies.length], ['resolved', 1]);
-    const { body: snap } = await req('GET', `/api/sketches/${meta.id}/claude`);
+    const { body: snap } = await req('GET', `/api/sketches/${meta.id}/agent`);
     assert.strictEqual(snap.status, 'idle');
-    const { status } = await req('POST', `/api/sketches/${meta.id}/claude/start`, {});
+    assert.ok('agentInfo' in snap);
+    const { status } = await req('POST', `/api/sketches/${meta.id}/agent/start`, {});
     assert.strictEqual(status, 422);
-    const denied = await fetch(`${base}/api/claude-permission`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }).then((r) => r.json());
+    const denied = await fetch(`${base}/api/agent-permission`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }).then((r) => r.json());
     assert.strictEqual(denied.behavior, 'deny');
   });
 });

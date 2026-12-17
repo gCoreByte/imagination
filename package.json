@@ -6,7 +6,7 @@
     "test": "node --test test/*.test.js"
   },
   "license": "MIT",
-  "description": "Local sketchpad Claude can read, edit and comment on over MCP, with versions",
+  "description": "Local sketchpad AI agents can read, edit and comment on over MCP, with versions",
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@resvg/resvg-js": "^2.6.2",

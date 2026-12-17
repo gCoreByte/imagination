@@ -67,7 +67,7 @@ test('renderer escapes user text', () => {
   assert.ok(!r.scene([el]).includes('<script>'));
 });
 
-test('versions: commit, Claude edits save the user draft first, restore', () => {
+test('versions: commit, agent edits save the user draft first, restore', () => {
   const store = tempStore();
   const { id } = store.create({ title: 'Flow' });
   store.applyDraftOps(id, [{ op: 'add', element: { id: 'u1', type: 'rect' } }]);
@@ -75,12 +75,12 @@ test('versions: commit, Claude edits save the user draft first, restore', () => 
   assert.deepStrictEqual(store.commit(id, {}), { n: 1, created: false });
 
   store.applyDraftOps(id, [{ op: 'add', element: { id: 'u2', type: 'ellipse' } }]);
-  const result = store.editAsAgent(id, [{ op: 'add', element: { type: 'text', text: 'from Claude' } }], 'add caption');
+  const result = store.editAsAgent(id, [{ op: 'add', element: { type: 'text', text: 'from agent' } }], 'add caption', 'codex');
   assert.strictEqual(result.savedUserDraftAs, 2);
   assert.strictEqual(result.n, 3);
   const added = store.version(id, 3).elements.find((e) => e.type === 'text');
   assert.deepStrictEqual(result.touched, [added.id]);
-  assert.strictEqual(store.version(id, 3).author, 'claude');
+  assert.strictEqual(store.version(id, 3).author, 'codex');
   assert.strictEqual(store.version(id, 2).elements.length, 2);
 
   assert.throws(() => store.editAsAgent(id, [{ op: 'delete', id: 'nope' }], 'x'), /No changes made/);

@@ -21,7 +21,7 @@
       <input id="save-message" type="text" maxlength="300" placeholder="What changed?" aria-label="Version message">
       <button id="save-button" type="submit" title="Save version (⌘S)">Save version</button>
     </form>
-    <button id="claude-button" class="primary" type="button">Send to Claude</button>
+    <button id="agent-button" class="primary" type="button" hidden>Send to agent</button>
   </header>
 
   <div class="workspace">
@@ -78,38 +78,35 @@
       <div class="zoom-label" id="zoom-label"></div>
     </main>
 
-    <aside class="drawer" id="claude-panel" hidden aria-label="Claude Code">
+    <aside class="drawer" id="agent-panel" hidden aria-label="Agent">
       <header class="drawer-head">
-        <h2>Claude Code</h2>
-        <span class="claude-status" id="claude-status"></span>
+        <h2 id="agent-title">Agent</h2>
+        <span class="agent-status" id="agent-status"></span>
         <span class="spacer"></span>
-        <button class="link" id="claude-close" aria-label="Close panel">✕</button>
+        <button class="link" id="agent-close" aria-label="Close panel">✕</button>
       </header>
       <div class="drawer-body">
-        <div id="claude-form">
-          <fieldset class="seg" id="claude-task" aria-label="Task">
-            <label><input type="radio" name="claude-task" value="sketch-comments" checked><span>Update the sketch</span></label>
-            <label><input type="radio" name="claude-task" value="build"><span>Build it in a repository</span></label>
+        <div id="agent-form">
+          <fieldset class="seg" id="agent-task" aria-label="Task">
+            <label><input type="radio" name="agent-task" value="sketch-comments" checked><span>Update the sketch</span></label>
+            <label><input type="radio" name="agent-task" value="build"><span>Build it in a repository</span></label>
           </fieldset>
-          <label class="field" id="claude-repo-field" hidden>
+          <label class="field" id="agent-repo-field" hidden>
             <span>Repository</span>
-            <select id="claude-repo"></select>
+            <select id="agent-repo"></select>
           </label>
-          <fieldset class="seg" id="claude-mode" aria-label="Permissions">
-            <label><input type="radio" name="claude-mode" value="acceptEdits" checked><span>Ask me</span></label>
-            <label><input type="radio" name="claude-mode" value="auto"><span>Auto mode</span></label>
-          </fieldset>
-          <p class="muted" id="claude-help"></p>
-          <textarea id="claude-instructions" rows="3"></textarea>
+          <fieldset class="seg" id="agent-mode" aria-label="Permissions"></fieldset>
+          <p class="muted" id="agent-help"></p>
+          <textarea id="agent-instructions" rows="3"></textarea>
           <div class="row">
-            <span class="muted" id="claude-hint"></span>
+            <span class="muted" id="agent-hint"></span>
             <span class="spacer"></span>
-            <button class="primary" id="claude-start">Start</button>
+            <button class="primary" id="agent-start">Start</button>
           </div>
         </div>
-        <div class="perm-list" id="claude-perms"></div>
-        <ol class="claude-log" id="claude-log"></ol>
-        <div class="row" id="claude-actions"></div>
+        <div class="perm-list" id="agent-perms"></div>
+        <ol class="agent-log" id="agent-log"></ol>
+        <div class="row" id="agent-actions"></div>
       </div>
     </aside>
 

@@ -21,8 +21,8 @@ function usage() {
   serve                  Run the hub in the foreground on ${BASE}
   start                  Start the hub in the background if it isn't running
   open [sketch-id]       Open the hub or a sketch in your browser
-  mcp                    MCP server over stdio for Claude (starts the hub when needed)
-  claude-config          Print the commands that connect Claude Code
+  mcp                    MCP server over stdio for your agent (starts the hub when needed)
+  mcp-config             Print the setup commands for connecting an MCP client
   service install        Let launchd keep the hub running (--dry-run to print the plist)
   service uninstall      Remove the launchd service`);
 }
@@ -141,10 +141,12 @@ async function main() {
     case 'mcp':
       await mcpBridge();
       break;
-    case 'claude-config':
-      console.log(`claude mcp add --scope user imagination -- ${process.execPath} ${__filename} mcp`);
-      console.log('\nOr over HTTP, with the hub already running:');
-      console.log(`claude mcp add --scope user --transport http imagination ${BASE}/mcp?agent=claude --header "Authorization: Bearer $(cat ${path.join(ROOT, 'token')})"`);
+    case 'mcp-config':
+      console.log('Stdio MCP server command:');
+      console.log(`  ${process.execPath} ${__filename} mcp`);
+      console.log('\nStreamable HTTP MCP endpoint (with the hub running):');
+      console.log(`  URL: ${BASE}/mcp?agent=<name>`);
+      console.log(`  Header: Authorization: Bearer $(cat ${path.join(ROOT, 'token')})`);
       break;
     case 'service':
       if (args[0] === 'install') {
