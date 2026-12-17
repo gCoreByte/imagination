@@ -96,6 +96,9 @@ textarea { resize: vertical; width: 100%; }
 .canvas .pin { cursor: pointer; }
 .canvas .pin.active path { stroke: #111; stroke-width: 2.5; }
 .sel-box { fill: none; stroke: var(--accent); stroke-width: 1.2; stroke-dasharray: 4 3; vector-effect: non-scaling-stroke; }
+.sel-box.is-locked { stroke: #9ca3af; stroke-dasharray: 2 2; }
+.bind-target { fill: rgba(79, 70, 229, 0.08); stroke: var(--accent); stroke-width: 2; vector-effect: non-scaling-stroke; pointer-events: none; }
+.stage.drag-over::after { content: "Drop image to place on canvas"; position: absolute; inset: 12px; border: 2px dashed var(--accent); border-radius: var(--radius); background: rgba(238, 242, 255, 0.72); color: var(--accent); font-weight: 600; display: flex; align-items: center; justify-content: center; z-index: 15; pointer-events: none; }
 .sel-handle { fill: #fff; stroke: var(--accent); stroke-width: 1.5; vector-effect: non-scaling-stroke; cursor: nwse-resize; }
 .sel-handle.h-n, .sel-handle.h-s { cursor: ns-resize; }
 .sel-handle.h-e, .sel-handle.h-w { cursor: ew-resize; }

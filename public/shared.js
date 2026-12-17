@@ -4,9 +4,10 @@
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
 
-  const TYPES = ['freehand', 'rect', 'ellipse', 'diamond', 'frame', 'line', 'arrow', 'text'];
+  const TYPES = ['freehand', 'rect', 'ellipse', 'diamond', 'frame', 'image', 'line', 'arrow', 'text'];
   const POINT_TYPES = new Set(['freehand', 'line', 'arrow']);
-  const BOX_TYPES = new Set(['rect', 'ellipse', 'diamond', 'frame']);
+  const BOX_TYPES = new Set(['rect', 'ellipse', 'diamond', 'frame', 'image']);
+  const ASSET_RE = /^[a-z0-9_-]+\.(png|jpe?g|webp|gif)$/i;
   const CONNECTOR_STYLES = ['straight', 'elbow', 'curved'];
   const ARROW_HEADS = ['none', 'arrow', 'dot', 'diamond'];
   const FONTS = {
@@ -28,8 +29,8 @@
     'id', 'type', 'x', 'y', 'w', 'h', 'points', 'text',
     'fontSize', 'fontFamily', 'textAlign',
     'color', 'fill', 'fillStyle', 'strokeWidth', 'strokeStyle',
-    'connector', 'arrowStart', 'arrowEnd',
-    'opacity', 'roughness', 'radius', 'layerId', 'label', 'seed',
+    'connector', 'arrowStart', 'arrowEnd', 'startBinding', 'endBinding',
+    'assetId', 'opacity', 'roughness', 'radius', 'layerId', 'groupId', 'locked', 'label', 'seed',
   ];
 
   function defaultLayers() {
@@ -121,10 +122,14 @@
         if (el.h < 0) { el.y += el.h; el.h = -el.h; }
       }
     }
+    if (el.type === 'image') {
+      if (typeof input.assetId !== 'string' || !ASSET_RE.test(input.assetId)) throw new Error('An image element needs a valid assetId');
+      el.assetId = input.assetId;
+    }
     if (el.type === 'text') {
       el.text = String(input.text == null ? '' : input.text);
       if (!el.text.trim()) throw new Error('A text element needs text');
-    } else if ((BOX_TYPES.has(el.type) || el.type === 'line' || el.type === 'arrow') && input.text != null && String(input.text) !== '') {
+    } else if ((BOX_TYPES.has(el.type) || el.type === 'line' || el.type === 'arrow') && el.type !== 'image' && input.text != null && String(input.text) !== '') {
       el.text = String(input.text);
     }
     if (el.type === 'text' || el.text) {
@@ -166,8 +171,14 @@
       if (typeof input.arrowEnd === 'string' && ARROW_HEADS.includes(input.arrowEnd) && input.arrowEnd !== defEnd) {
         el.arrowEnd = input.arrowEnd;
       }
+      if (input.startBinding && typeof input.startBinding === 'object' && typeof input.startBinding.elementId === 'string' && input.startBinding.elementId) {
+        el.startBinding = { elementId: input.startBinding.elementId };
+      }
+      if (input.endBinding && typeof input.endBinding === 'object' && typeof input.endBinding.elementId === 'string' && input.endBinding.elementId) {
+        el.endBinding = { elementId: input.endBinding.elementId };
+      }
     }
-    if ((el.type === 'rect' || el.type === 'frame') && input.radius != null && input.radius !== '') {
+    if ((el.type === 'rect' || el.type === 'frame' || el.type === 'image') && input.radius != null && input.radius !== '') {
       const rad = Math.max(0, Math.min(80, Math.round(num(input.radius, 0))));
       if (rad > 0) el.radius = rad;
     }
@@ -178,6 +189,10 @@
     if (typeof input.layerId === 'string' && input.layerId.trim() && input.layerId.trim() !== DEFAULT_LAYER_ID) {
       el.layerId = input.layerId.trim().slice(0, 64);
     }
+    if (typeof input.groupId === 'string' && input.groupId.trim()) {
+      el.groupId = input.groupId.trim().slice(0, 64);
+    }
+    if (input.locked === true) el.locked = true;
     if (typeof input.label === 'string' && input.label.trim()) el.label = input.label.trim().slice(0, 200);
     el.seed = Number.isInteger(input.seed) && input.seed > 0 ? input.seed : newSeed();
     return el;
@@ -191,6 +206,48 @@
       out.y = round(out.y + dy);
     }
     return out;
+  }
+
+  function anchorOnElement(el, targetPt) {
+    const b = bbox(el);
+    const cx = b.x + b.w / 2;
+    const cy = b.y + b.h / 2;
+    const dx = targetPt[0] - cx;
+    const dy = targetPt[1] - cy;
+    if (!dx && !dy) return [round(cx), round(b.y)];
+    const rx = Math.max(b.w / 2, 1);
+    const ry = Math.max(b.h / 2, 1);
+    if (el.type === 'ellipse') {
+      const angle = Math.atan2(dy / ry, dx / rx);
+      return [round(cx + Math.cos(angle) * (rx + 4)), round(cy + Math.sin(angle) * (ry + 4))];
+    }
+    if (el.type === 'diamond') {
+      const t = 1 / (Math.abs(dx) / rx + Math.abs(dy) / ry);
+      return [round(cx + dx * t), round(cy + dy * t)];
+    }
+    const sx = Math.abs(dx) ? rx / Math.abs(dx) : Infinity;
+    const sy = Math.abs(dy) ? ry / Math.abs(dy) : Infinity;
+    const t = Math.min(sx, sy);
+    return [round(cx + dx * t), round(cy + dy * t)];
+  }
+
+  function syncBindings(elements) {
+    const byId = new Map(elements.map((e) => [e.id, e]));
+    return elements.map((el) => {
+      if ((el.type !== 'line' && el.type !== 'arrow') || (!el.startBinding && !el.endBinding)) return el;
+      const startTarget = el.startBinding ? byId.get(el.startBinding.elementId) : null;
+      const endTarget = el.endBinding ? byId.get(el.endBinding.elementId) : null;
+      const pts = el.points.map((p) => p.slice());
+      const out = Object.assign({}, el);
+      if (el.startBinding && !startTarget) delete out.startBinding;
+      if (el.endBinding && !endTarget) delete out.endBinding;
+      const startRef = endTarget ? (() => { const b = bbox(endTarget); return [b.x + b.w / 2, b.y + b.h / 2]; })() : pts[pts.length - 1];
+      const endRef = startTarget ? (() => { const b = bbox(startTarget); return [b.x + b.w / 2, b.y + b.h / 2]; })() : pts[0];
+      if (startTarget) pts[0] = anchorOnElement(startTarget, startRef);
+      if (endTarget) pts[pts.length - 1] = anchorOnElement(endTarget, endRef);
+      out.points = pts;
+      return out;
+    });
   }
 
   function applyOps(elements, ops, layersInput) {
@@ -289,7 +346,7 @@
         errors.push({ index, op: op && op.op, id: op && (op.id || (op.element && op.element.id) || (op.layer && op.layer.id)), error: err.message });
       }
     });
-    return { elements: list, layers, errors, touched };
+    return { elements: syncBindings(list), layers, errors, touched };
   }
 
   function bbox(el) {
@@ -403,7 +460,7 @@
       if (el.fill || el.text) return d <= 1 + tol / Math.min(rx, ry);
       return Math.abs(d - 1) * Math.min(rx, ry) <= tol;
     }
-    if (el.type === 'text' || el.fill || el.text) return true;
+    if (el.type === 'text' || el.type === 'image' || el.fill || el.text) return true;
     if (el.type === 'ellipse') {
       const rx = b.w / 2, ry = b.h / 2;
       const nx = (x - b.x - rx) / Math.max(rx, 1), ny = (y - b.y - ry) / Math.max(ry, 1);
@@ -542,7 +599,7 @@
       return out;
     }
 
-    function drawElement(el, color) {
+    function drawElement(el, color, resolveAsset) {
       const stroke = color || el.color;
       const roughness = el.roughness != null ? el.roughness : (el.type === 'frame' ? 0 : 1.1);
       const clean = roughness === 0;
@@ -587,6 +644,14 @@
         } else {
           out = roughPaths(gen.polygon(verts, opts), fadeFill, dashAttr);
         }
+      } else if (el.type === 'image') {
+        const href = resolveAsset ? resolveAsset(el.assetId) : null;
+        if (href) {
+          out = `<image href="${escapeXml(href)}" x="${el.x}" y="${el.y}" width="${el.w}" height="${el.h}" preserveAspectRatio="none"/>`;
+        } else {
+          out = `<rect x="${el.x}" y="${el.y}" width="${el.w}" height="${el.h}" stroke="#9ca3af" stroke-width="1" stroke-dasharray="6 4" fill="#f3f4f6"/>`;
+        }
+        if (color) out += `<rect x="${el.x}" y="${el.y}" width="${el.w}" height="${el.h}" stroke="${color}" stroke-width="2" fill="none"/>`;
       } else if (el.type === 'frame') {
         const frameStroke = color || (el.color === DEFAULT_COLOR ? '#9ca3af' : el.color);
         const frameDash = el.strokeStyle ? dashAttr : ' stroke-dasharray="8 5"';
@@ -664,10 +729,11 @@
 
     function element(el, options) {
       const o = options || {};
-      const key = JSON.stringify(el) + '|' + (o.color || '');
+      const hrefKey = el.type === 'image' && o.resolveAsset ? String(o.resolveAsset(el.assetId) || '').slice(0, 64) : '';
+      const key = JSON.stringify(el) + '|' + (o.color || '') + '|' + hrefKey;
       let body = cache.get(key);
       if (body == null) {
-        body = drawElement(el, o.color);
+        body = drawElement(el, o.color, o.resolveAsset);
         if (cache.size > 5000) cache.clear();
         cache.set(key, body);
       }
@@ -690,8 +756,8 @@
     function scene(elements, options) {
       const o = options || {};
       const parts = [];
-      for (const el of o.ghosts || []) parts.push(element(el, { color: '#ea580c', opacity: 0.25, dashed: true }));
-      for (const el of o.removed || []) parts.push(element(el, { color: '#dc2626', opacity: 0.55, dashed: true }));
+      for (const el of o.ghosts || []) parts.push(element(el, { color: '#ea580c', opacity: 0.25, dashed: true, resolveAsset: o.resolveAsset }));
+      for (const el of o.removed || []) parts.push(element(el, { color: '#dc2626', opacity: 0.55, dashed: true, resolveAsset: o.resolveAsset }));
       if (o.layers && o.layers.length) {
         const layers = normalizeLayers(o.layers);
         const byLayer = new Map(layers.map((l) => [l.id, []]));
@@ -702,7 +768,7 @@
         }
         for (const layer of layers) {
           if (!layer.visible) continue;
-          const group = byLayer.get(layer.id).map((el) => element(el, (o.styleFor ? o.styleFor(el) : null) || {})).join('');
+          const group = byLayer.get(layer.id).map((el) => element(el, Object.assign({ resolveAsset: o.resolveAsset }, (o.styleFor ? o.styleFor(el) : null) || {}))).join('');
           if (!group) continue;
           const op = layer.opacity < 1 ? ` opacity="${layer.opacity}"` : '';
           parts.push(`<g data-layer="${escapeXml(layer.id)}"${op}>${group}</g>`);
@@ -710,7 +776,7 @@
       } else {
         for (const el of elements) {
           const style = o.styleFor ? o.styleFor(el) : null;
-          parts.push(element(el, style || {}));
+          parts.push(element(el, Object.assign({ resolveAsset: o.resolveAsset }, style || {})));
         }
       }
       const hiddenLayerIds = o.layers ? new Set(normalizeLayers(o.layers).filter((l) => !l.visible).map((l) => l.id)) : null;
@@ -789,7 +855,7 @@
   return {
     TYPES, BOX_TYPES, FONTS, FONT_NAMES, DEFAULT_FONT, FONT, TEXT_ALIGNS, STROKE_STYLES, FILL_STYLES,
     CONNECTOR_STYLES, ARROW_HEADS, COMMENT_COLOR, DEFAULT_COLOR, DEFAULT_LAYER_ID, ELEMENT_KEYS, fontStack,
-    defaultLayers, normalizeLayer, normalizeLayers, elementLayerId, orderedElements, connectorGeometry,
+    defaultLayers, normalizeLayer, normalizeLayers, elementLayerId, orderedElements, connectorGeometry, anchorOnElement, syncBindings,
     newId, newSeed, normalizeElement, translate, applyOps, bbox, unionBBox, hitTest, topHit, topContaining,
     diffElements, diffStyle, movedGhosts, escapeXml, createRenderer, commentPosition, placeComments, describe,
   };

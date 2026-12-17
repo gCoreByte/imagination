@@ -79,18 +79,23 @@ Open http://127.0.0.1:4747 (or run `imagination open`), enter a title and click 
 
 | Tool | Key | Use it to |
 |---|---|---|
-| Select | `V` | Click or drag a box around elements to select them. Drag to move them, drag the corner handle to resize a box, and press Delete to remove them. Double-click a shape to type a caption in it. |
+| Select | `V` | Click or drag a box around elements to select them. Drag to move (with smart guides), drag any of the 8 box handles to resize, drag arrow endpoints to reconnect, and press Delete to remove. Double-click a shape, frame, or arrow to edit its text. |
 | Pen | `P` | Draw freehand |
-| Box, Ellipse | `R`, `O` | Drag out a shape. Press `F` to fill new shapes. |
-| Arrow, Line | `A`, `L` | Drag from start to end |
+| Highlighter | `M` | Draw semi-transparent highlight strokes |
+| Box, Ellipse, Diamond | `R`, `O`, `D` | Drag out a shape (hold Shift for 1:1). Press `F` to toggle fill. |
+| Frame | `K` | Drag a titled container for screens or flows |
+| Arrow, Line | `A`, `L` | Drag from start to end (hold Shift for 15° snap). Starts/ends near a shape automatically bind and follow it when moved. |
 | Text | `T` | Click and type. Press Enter to finish, or Shift+Enter for a new line. |
-| Eraser | `E` | Click or drag over elements to delete them |
-| Comment | `C` | Click the sketch to pin a redline comment. Click inside a shape to attach the comment to it, so it follows the shape when you move it. |
+| Image | — | Click the Image button, paste (`⌘V`), or drop a screenshot onto the canvas. |
+| Eraser | `E` | Click or drag over unlocked elements to delete them |
+| Comment | `C` | Click the sketch to pin a review comment. Click inside a shape to attach it so it follows the shape when moved. |
 | Pan | `H` | Drag to move around. You can also hold Space, or scroll. Pinch or ⌘-scroll to zoom. |
 
-Pick a color or stroke width with an element selected to restyle it. Give an element a **Label** in the side panel ("search field", "payment step") to tell the agent what it is. Labels aren't drawn.
+Use the **Style** inspector in the sidebar to set stroke and pastel fill colors (plus custom colors), fill patterns, stroke width and dashed/dotted styles, roughness, corner radius, opacity, connector routing (straight, elbow, curved) and arrowheads, and font family (`Hand`, `Sans`, `Mono`, `Serif`), size and alignment. Give an element a **Label** ("search field", "payment step") to tell your agent what it is. Labels aren't drawn.
 
-Other shortcuts: `⌘Z` / `⇧⌘Z` undo and redo, `⌘D` duplicates, `⌘A` selects everything, arrow keys nudge (with Shift, by 10), `⌘0` fits the sketch to the screen.
+Use the **Layers** tab to organize sketches into layers with independent visibility, locking, opacity and stacking order. Click **Export** in the top bar to download PNG/SVG or copy PNG to the clipboard.
+
+Other shortcuts: `⌘Z` / `⇧⌘Z` undo and redo, `⌘C` / `⌘X` / `⌘V` copy, cut and paste (including across sketches, plain text, and screenshots), `⌘D` duplicates, `⌘G` / `⇧⌘G` groups and ungroups, `⌘L` locks/unlocks, `⌘A` selects everything, `G` toggles snap-to-grid, arrow keys nudge (with Shift, by 10), right-click opens the context menu, `⌘0` fits the sketch to the screen.
 
 ## Versions
 

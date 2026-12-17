@@ -25,7 +25,9 @@
   const isResolved = (c) => c.status === 'resolved';
   const SHORTCUTS = { v: 'select', p: 'pen', m: 'highlighter', r: 'rect', o: 'ellipse', d: 'diamond', k: 'frame', a: 'arrow', l: 'line', t: 'text', e: 'eraser', c: 'comment', h: 'hand' };
   const TEXT_CAPABLE = new Set(['text', 'rect', 'ellipse', 'diamond', 'frame', 'line', 'arrow']);
-  const RESIZABLE_BOX = new Set(['rect', 'ellipse', 'diamond', 'frame']);
+  const RESIZABLE_BOX = new Set(['rect', 'ellipse', 'diamond', 'frame', 'image']);
+  const BINDABLE_BOX = new Set(['rect', 'ellipse', 'diamond', 'frame', 'image']);
+  const resolveAsset = (assetId) => (assetId ? `${base}/assets/${encodeURIComponent(assetId)}?token=${encodeURIComponent(window.Common.token)}` : null);
 
   const $ = (id) => document.getElementById(id);
   const svg = $('canvas');
@@ -321,10 +323,11 @@
   function gesturePreview(elements) {
     if (!gesture) return elements;
     if (gesture.kind === 'move' && (gesture.dx || gesture.dy)) {
-      return elements.map((e) => (state.selection.has(e.id) ? S.translate(e, gesture.dx, gesture.dy) : e));
+      const moved = elements.map((e) => (state.selection.has(e.id) && !e.locked ? S.translate(e, gesture.dx, gesture.dy) : e));
+      return S.syncBindings(moved);
     }
     if (gesture.kind === 'resize' && gesture.preview) {
-      return elements.map((e) => (e.id === gesture.id ? gesture.preview : e));
+      return S.syncBindings(elements.map((e) => (e.id === gesture.id ? gesture.preview : e)));
     }
     if (gesture.kind === 'point' && gesture.preview) {
       return elements.map((e) => (e.id === gesture.id ? gesture.preview : e));
@@ -349,7 +352,7 @@
     if (state.mode === 'compare') return renderCompare();
     const elements = displayedElements();
     const activeLayers = displayedLayers();
-    layers.content.innerHTML = renderer.scene(elements, { layers: activeLayers });
+    layers.content.innerHTML = renderer.scene(elements, { layers: activeLayers, resolveAsset });
     if (state.mode === 'edit') {
       renderOverlay(elements);
       const hiddenLayerIds = new Set(activeLayers.filter((l) => !l.visible).map((l) => l.id));
@@ -375,15 +378,16 @@
     const { before, after, beforeLayers, afterLayers } = compareSides();
     const diff = S.diffElements(before, after);
     if (state.compare.layout === 'overlay') {
-      layers.content.innerHTML = renderer.scene(after, { layers: afterLayers, removed: diff.removed, ghosts: S.movedGhosts(diff), styleFor: S.diffStyle(diff) });
+      layers.content.innerHTML = renderer.scene(after, { layers: afterLayers, resolveAsset, removed: diff.removed, ghosts: S.movedGhosts(diff), styleFor: S.diffStyle(diff) });
     } else {
       const removedIds = new Set(diff.removed.map((e) => e.id));
       const changedIds = new Set(diff.changed.map((c) => c.id));
       layers.content.innerHTML = renderer.scene(before, {
         layers: beforeLayers,
+        resolveAsset,
         styleFor: (el) => (removedIds.has(el.id) ? { color: '#dc2626' } : changedIds.has(el.id) ? { color: '#ea580c' } : { opacity: 0.45 }),
       });
-      layers.contentB.innerHTML = renderer.scene(after, { layers: afterLayers, styleFor: S.diffStyle(diff) });
+      layers.contentB.innerHTML = renderer.scene(after, { layers: afterLayers, resolveAsset, styleFor: S.diffStyle(diff) });
     }
     const summary = $('compare-summary');
     if (summary) summary.textContent = `${diff.added.length} added · ${diff.changed.length} changed · ${diff.removed.length} removed`;
@@ -415,21 +419,25 @@
     for (const el of elements) {
       if (!state.selection.has(el.id)) continue;
       const b = S.bbox(el);
-      parts.push(rectSvg({ x: b.x - pad, y: b.y - pad, w: b.w + pad * 2, h: b.h + pad * 2 }, 'sel-box'));
+      parts.push(rectSvg({ x: b.x - pad, y: b.y - pad, w: b.w + pad * 2, h: b.h + pad * 2 }, el.locked ? 'sel-box is-locked' : 'sel-box'));
     }
     const single = state.selection.size === 1 && elements.find((e) => state.selection.has(e.id));
-    if (single && RESIZABLE_BOX.has(single.type)) {
+    if (single && !single.locked && RESIZABLE_BOX.has(single.type)) {
       const r = 4.5 / state.view.zoom;
       for (const hd of boxHandles(single)) {
         parts.push(`<rect class="sel-handle h-${hd.kind}" x="${hd.x - r}" y="${hd.y - r}" width="${r * 2}" height="${r * 2}"/>`);
       }
-    } else if (single && (single.type === 'line' || single.type === 'arrow') && single.points && single.points.length >= 2) {
+    } else if (single && !single.locked && (single.type === 'line' || single.type === 'arrow') && single.points && single.points.length >= 2) {
       const r = 5 / state.view.zoom;
       const ends = [0, single.points.length - 1];
       for (const idx of ends) {
         const [px, py] = single.points[idx];
         parts.push(`<circle class="sel-handle h-pt" cx="${px}" cy="${py}" r="${r}"/>`);
       }
+    }
+    if (gesture && gesture.bindTarget) {
+      const b = S.bbox(gesture.bindTarget);
+      parts.push(rectSvg({ x: b.x - pad, y: b.y - pad, w: b.w + pad * 2, h: b.h + pad * 2 }, 'bind-target'));
     }
     if (gesture && gesture.guides) {
       for (const g of gesture.guides) {
@@ -886,6 +894,14 @@
           h('button', { type: 'button', class: 'small', text: 'Distribute V', onclick: () => distributeSelection('y') })) : null));
     }
     if (els.length) {
+      const anyLocked = els.some((e) => e.locked);
+      const anyGrouped = els.some((e) => e.groupId);
+      children.push(h('div', { class: 'prop-group' },
+        h('div', { class: 'prop-label' }, h('span', { text: 'Actions' })),
+        h('div', { class: 'prop-row' },
+          els.length >= 2 ? h('button', { type: 'button', class: 'small', title: 'Group (⌘G)', text: 'Group', onclick: groupSelection }) : null,
+          anyGrouped ? h('button', { type: 'button', class: 'small', title: 'Ungroup (⇧⌘G)', text: 'Ungroup', onclick: ungroupSelection }) : null,
+          h('button', { type: 'button', class: `small${anyLocked ? ' active' : ''}`, title: 'Toggle lock (⌘L)', text: anyLocked ? 'Unlock' : 'Lock', onclick: toggleLockSelection }))));
       children.push(h('div', { class: 'prop-group' },
         h('div', { class: 'prop-label' }, h('span', { text: 'Order' })),
         h('div', { class: 'prop-row' },
@@ -942,10 +958,100 @@
   }
 
   function deleteSelection() {
-    if (!state.selection.size) return;
-    change([...state.selection].map((id) => ({ op: 'delete', id })));
-    state.selection.clear();
+    const deletable = selectedElements().filter((e) => !e.locked);
+    if (!deletable.length) {
+      if (state.selection.size) toast('Unlock selected elements (⌘L) before deleting.');
+      return;
+    }
+    change(deletable.map((e) => ({ op: 'delete', id: e.id })));
+    for (const e of deletable) state.selection.delete(e.id);
     render();
+  }
+
+  function groupSelection() {
+    const els = selectedElements();
+    if (els.length < 2) return;
+    const gid = S.newId('g');
+    change(els.map((e) => ({ op: 'update', id: e.id, set: { groupId: gid } })));
+  }
+
+  function ungroupSelection() {
+    const els = selectedElements().filter((e) => e.groupId);
+    if (!els.length) return;
+    change(els.map((e) => ({ op: 'update', id: e.id, set: { groupId: null } })));
+  }
+
+  function toggleLockSelection() {
+    const els = selectedElements();
+    if (!els.length) return;
+    const unlock = els.some((e) => e.locked);
+    change(els.map((e) => ({ op: 'update', id: e.id, set: { locked: unlock ? null : true } })));
+  }
+
+  function expandGroupIds(hit) {
+    if (!hit.groupId) return [hit.id];
+    const ids = editableElements().filter((e) => e.groupId === hit.groupId).map((e) => e.id);
+    return ids.length ? ids : [hit.id];
+  }
+
+  function bindTargetAt(x, y, excludeId) {
+    const pad = 12 / state.view.zoom;
+    let best = null;
+    let bestArea = Infinity;
+    for (const el of visibleElements()) {
+      if (el.id === excludeId || !BINDABLE_BOX.has(el.type)) continue;
+      const b = S.bbox(el);
+      if (x >= b.x - pad && x <= b.x + b.w + pad && y >= b.y - pad && y <= b.y + b.h + pad) {
+        const area = b.w * b.h;
+        if (area < bestArea) {
+          bestArea = area;
+          best = el;
+        }
+      }
+    }
+    return best;
+  }
+
+  async function uploadAndPlaceImage(file, pos) {
+    if (state.mode !== 'edit') return;
+    if (!file || !/^image\/(png|jpeg|webp|gif)$/.test(file.type)) {
+      toast('Only PNG, JPEG, WebP and GIF images are supported.');
+      return;
+    }
+    const dataUrl = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = () => reject(new Error('Could not read image'));
+      reader.readAsDataURL(file);
+    });
+    const dims = await new Promise((resolve) => {
+      const img = new Image();
+      img.onload = () => resolve({ w: img.naturalWidth || 300, h: img.naturalHeight || 200 });
+      img.onerror = () => resolve({ w: 300, h: 200 });
+      img.src = dataUrl;
+    });
+    const maxW = 560;
+    const scale = dims.w > maxW ? maxW / dims.w : 1;
+    const w = Math.max(20, Math.round(dims.w * scale));
+    const hVal = Math.max(20, Math.round(dims.h * scale));
+    const { assetId } = await api('POST', `${base}/assets`, { dataUrl });
+    const s = size(svg);
+    const center = pos || [state.view.x + s.w / state.view.zoom / 2, state.view.y + s.h / state.view.zoom / 2];
+    const el = addElement({
+      type: 'image',
+      assetId,
+      x: Math.round(center[0] - w / 2),
+      y: Math.round(center[1] - hVal / 2),
+      w,
+      h: hVal,
+      opacity: state.opacity,
+      label: file.name ? file.name.slice(0, 100) : 'reference image',
+    });
+    if (el) {
+      setTool('select');
+      state.selection = new Set([el.id]);
+      render();
+    }
   }
 
   function moveSelectionToLayer(layerId) {
@@ -1567,6 +1673,17 @@
 
   function onPaste(evt) {
     if (state.mode !== 'edit' || typing(evt)) return;
+    const items = evt.clipboardData && evt.clipboardData.items;
+    if (items) {
+      for (const it of items) {
+        if (it.kind === 'file' && it.type.startsWith('image/')) {
+          evt.preventDefault();
+          const file = it.getAsFile();
+          if (file) uploadAndPlaceImage(file, lastPointerWorld).catch((err) => toast(err.message));
+          return;
+        }
+      }
+    }
     const text = evt.clipboardData && evt.clipboardData.getData('text/plain');
     if (text) {
       try {
@@ -1633,10 +1750,17 @@
 
     const items = [];
     if (hasSel) {
+      const sel = selectedElements();
+      const anyLocked = sel.some((e) => e.locked);
+      const anyGrouped = sel.some((e) => e.groupId);
       items.push(
         item('Copy', '⌘C', copySelection),
         item('Cut', '⌘X', cutSelection),
         item('Duplicate', '⌘D', duplicateSelection),
+        h('hr'),
+        ...(sel.length >= 2 ? [item('Group', '⌘G', groupSelection)] : []),
+        ...(anyGrouped ? [item('Ungroup', '⇧⌘G', ungroupSelection)] : []),
+        item(anyLocked ? 'Unlock' : 'Lock', '⌘L', toggleLockSelection),
         h('hr'),
         item('Bring to front', '', () => change(selectedElements().map((e) => ({ op: 'reorder', id: e.id, to: 'front' })))),
         item('Bring forward', '', () => change(selectedElements().slice().reverse().map((e) => ({ op: 'reorder', id: e.id, to: 'forward' })))),
@@ -1681,7 +1805,7 @@
   function handleAt(x, y) {
     if (state.selection.size !== 1) return null;
     const el = state.elements.find((e) => state.selection.has(e.id));
-    if (!el) return null;
+    if (!el || el.locked) return null;
     const r = 8 / state.view.zoom;
     if (RESIZABLE_BOX.has(el.type)) {
       for (const hd of boxHandles(el)) {
@@ -1759,14 +1883,18 @@
       }
       const hit = S.topHit(editableElements(), x, y, tolerance);
       if (hit) {
+        const groupIds = evt.altKey ? [hit.id] : expandGroupIds(hit);
         if (evt.shiftKey) {
-          if (state.selection.has(hit.id)) state.selection.delete(hit.id);
-          else state.selection.add(hit.id);
+          if (state.selection.has(hit.id)) groupIds.forEach((id) => state.selection.delete(id));
+          else groupIds.forEach((id) => state.selection.add(id));
         } else if (!state.selection.has(hit.id)) {
-          state.selection = new Set([hit.id]);
+          state.selection = new Set(groupIds);
         }
-        const moveBox = S.unionBBox(selectedElements().map(S.bbox));
-        gesture = { kind: 'move', start: [x, y], dx: 0, dy: 0, baseBox: moveBox, guides: [] };
+        const movable = selectedElements().filter((e) => !e.locked);
+        if (movable.length) {
+          const moveBox = S.unionBBox(movable.map(S.bbox));
+          gesture = { kind: 'move', start: [x, y], dx: 0, dy: 0, baseBox: moveBox, guides: [] };
+        }
       } else {
         if (!evt.shiftKey) state.selection.clear();
         gesture = { kind: 'marquee', start: [x, y], end: [x, y], additive: evt.shiftKey };
@@ -1780,8 +1908,9 @@
       const start = state.snapGrid ? snapPoint(x, y) : [x, y];
       gesture = { kind: 'shape', start, draft: null, type: tool };
     } else if (tool === 'line' || tool === 'arrow') {
+      const startBind = !evt.altKey ? bindTargetAt(x, y) : null;
       const start = state.snapGrid ? snapPoint(x, y) : [x, y];
-      gesture = { kind: 'shape', start, draft: null, type: tool };
+      gesture = { kind: 'shape', start, draft: null, type: tool, startBind, bindTarget: startBind };
     } else if (tool === 'text') {
       const hit = S.topHit(editableElements(), x, y, tolerance);
       target.releasePointerCapture(evt.pointerId);
@@ -1796,7 +1925,7 @@
       return;
     } else if (tool === 'eraser') {
       gesture = { kind: 'erase', hits: new Set() };
-      const hit = S.topHit(editableElements(), x, y, 6 / state.view.zoom);
+      const hit = S.topHit(editableElements().filter((e) => !e.locked), x, y, 6 / state.view.zoom);
       if (hit) gesture.hits.add(hit.id);
     }
     render();
@@ -1850,16 +1979,22 @@
         };
       } else {
         if (evt.shiftKey) [ex, ey] = constrainAngle(sx, sy, ex, ey);
+        const endBind = !evt.altKey ? bindTargetAt(ex, ey) : null;
+        gesture.bindTarget = endBind;
+        const p0 = gesture.startBind ? S.anchorOnElement(gesture.startBind, [ex, ey]) : [sx, sy];
+        const p1 = endBind && (!gesture.startBind || endBind.id !== gesture.startBind.id) ? S.anchorOnElement(endBind, p0) : [ex, ey];
         gesture.draft = {
           id: 'draft',
           type: gesture.type,
-          points: [[sx, sy], [ex, ey]],
+          points: [p0, p1],
           color: state.color,
           strokeWidth: state.width,
           strokeStyle: state.strokeStyle,
           connector: state.connector,
           arrowStart: state.arrowStart,
           arrowEnd: gesture.type === 'arrow' ? state.arrowEnd : 'none',
+          startBinding: gesture.startBind ? { elementId: gesture.startBind.id } : undefined,
+          endBinding: endBind && (!gesture.startBind || endBind.id !== gesture.startBind.id) ? { elementId: endBind.id } : undefined,
           roughness: state.roughness,
           opacity: state.opacity,
           seed: gesture.seed || (gesture.seed = S.newSeed()),
@@ -1901,12 +2036,18 @@
       const pts = gesture.el.points.map((p) => p.slice());
       let px = state.snapGrid ? snapCoord(x) : Math.round(x * 10) / 10;
       let py = state.snapGrid ? snapCoord(y) : Math.round(y * 10) / 10;
-      if (evt.shiftKey) {
-        const adj = pts[gesture.index === 0 ? 1 : pts.length - 2];
-        [px, py] = constrainAngle(adj[0], adj[1], px, py);
-      }
+      const adj = pts[gesture.index === 0 ? 1 : pts.length - 2];
+      if (evt.shiftKey) [px, py] = constrainAngle(adj[0], adj[1], px, py);
+      const target = !evt.altKey ? bindTargetAt(px, py, gesture.el.id) : null;
+      gesture.bindTarget = target;
+      if (target) [px, py] = S.anchorOnElement(target, adj);
       pts[gesture.index] = [px, py];
-      gesture.preview = Object.assign({}, gesture.el, { points: pts });
+      const patch = { points: pts };
+      if (gesture.index === 0) patch.startBinding = target ? { elementId: target.id } : undefined;
+      else patch.endBinding = target ? { elementId: target.id } : undefined;
+      gesture.preview = Object.assign({}, gesture.el, patch);
+      if (gesture.index === 0 && !target) delete gesture.preview.startBinding;
+      if (gesture.index !== 0 && !target) delete gesture.preview.endBinding;
       render();
       return;
     }
@@ -1916,7 +2057,7 @@
       return;
     }
     if (gesture.kind === 'erase') {
-      const hit = S.topHit(editableElements().filter((e) => !gesture.hits.has(e.id)), x, y, 6 / state.view.zoom);
+      const hit = S.topHit(editableElements().filter((e) => !e.locked && !gesture.hits.has(e.id)), x, y, 6 / state.view.zoom);
       if (hit) {
         gesture.hits.add(hit.id);
         render();
@@ -1942,11 +2083,15 @@
         if (el.type === 'rect' || el.type === 'ellipse') state.lastShape = el.id;
       }
     } else if (g.kind === 'move' && (g.dx || g.dy)) {
-      change([...state.selection].map((id) => ({ op: 'move', id, dx: g.dx, dy: g.dy })));
+      const movable = selectedElements().filter((e) => !e.locked);
+      if (movable.length) change(movable.map((e) => ({ op: 'move', id: e.id, dx: g.dx, dy: g.dy })));
     } else if (g.kind === 'resize' && g.preview) {
       change([{ op: 'update', id: g.id, set: { x: g.preview.x, y: g.preview.y, w: g.preview.w, h: g.preview.h } }]);
     } else if (g.kind === 'point' && g.preview) {
-      change([{ op: 'update', id: g.id, set: { points: g.preview.points } }]);
+      const set = { points: g.preview.points };
+      if (g.index === 0) set.startBinding = g.preview.startBinding || null;
+      else set.endBinding = g.preview.endBinding || null;
+      change([{ op: 'update', id: g.id, set }]);
     } else if (g.kind === 'marquee') {
       const box = normRect(g.start, g.end);
       if (box.w > 2 || box.h > 2) {
@@ -2030,6 +2175,17 @@
       cutSelection();
       return;
     }
+    if (mod && evt.key.toLowerCase() === 'g' && state.selection.size && state.mode === 'edit') {
+      evt.preventDefault();
+      if (evt.shiftKey) ungroupSelection();
+      else groupSelection();
+      return;
+    }
+    if (mod && evt.key.toLowerCase() === 'l' && state.selection.size && state.mode === 'edit') {
+      evt.preventDefault();
+      toggleLockSelection();
+      return;
+    }
     if (mod && evt.key.toLowerCase() === 'd' && state.selection.size) {
       evt.preventDefault();
       duplicateSelection();
@@ -2063,9 +2219,11 @@
     }
     if (evt.key.startsWith('Arrow') && state.selection.size && state.mode === 'edit') {
       evt.preventDefault();
+      const movable = selectedElements().filter((e) => !e.locked);
+      if (!movable.length) return;
       const step = evt.shiftKey ? 10 : 1;
       const d = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[evt.key];
-      change([...state.selection].map((id) => ({ op: 'move', id, dx: d[0], dy: d[1] })));
+      change(movable.map((e) => ({ op: 'move', id: e.id, dx: d[0], dy: d[1] })));
       return;
     }
     if (evt.key === 'Enter' && state.selection.size === 1 && state.mode === 'edit') {
@@ -2413,6 +2571,34 @@
       });
     }
     window.addEventListener('paste', onPaste);
+    if ($('image-upload') && $('image-file')) {
+      $('image-upload').addEventListener('click', () => $('image-file').click());
+      $('image-file').addEventListener('change', () => {
+        const file = $('image-file').files && $('image-file').files[0];
+        $('image-file').value = '';
+        if (file) uploadAndPlaceImage(file, null).catch((err) => toast(err.message));
+      });
+    }
+    stage.addEventListener('dragover', (evt) => {
+      if (state.mode !== 'edit') return;
+      if (evt.dataTransfer && [...evt.dataTransfer.types].includes('Files')) {
+        evt.preventDefault();
+        stage.classList.add('drag-over');
+      }
+    });
+    stage.addEventListener('dragleave', (evt) => {
+      if (evt.target === stage) stage.classList.remove('drag-over');
+    });
+    stage.addEventListener('drop', (evt) => {
+      stage.classList.remove('drag-over');
+      if (state.mode !== 'edit') return;
+      const file = evt.dataTransfer && evt.dataTransfer.files && evt.dataTransfer.files[0];
+      if (file && file.type.startsWith('image/')) {
+        evt.preventDefault();
+        const pos = toWorld(evt, svg);
+        uploadAndPlaceImage(file, pos).catch((err) => toast(err.message));
+      }
+    });
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
     window.addEventListener('resize', () => render());

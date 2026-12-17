@@ -115,6 +115,13 @@ test('UI ops endpoint applies drawing and saves versions', async () => {
     assert.ok(svg.startsWith('<svg'));
     const dup = await post(`/api/sketches/${id}/duplicate`, {});
     assert.strictEqual(dup.title, 'Doodle (copy)');
+
+    const tinyPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+    const { assetId } = await post(`/api/sketches/${id}/assets`, { dataUrl: tinyPng });
+    assert.match(assetId, /^img_[0-9a-f]+\.png$/);
+    const assetRes = await fetch(`${base}/api/sketches/${id}/assets/${assetId}`, { headers });
+    assert.strictEqual(assetRes.status, 200);
+    assert.strictEqual(assetRes.headers.get('content-type'), 'image/png');
   });
 });
 

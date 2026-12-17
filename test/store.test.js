@@ -269,3 +269,41 @@ test('diamond, frame, connectors, arrowheads and duplicate sketch work', () => {
   assert.strictEqual(copy.title, 'Original (copy)');
   assert.strictEqual(store.draft(copy.id).elements.length, 3);
 });
+
+test('grouping, locking, bound connectors and image assets work end to end', () => {
+  const { sketchPng } = require('../lib/render');
+  const store = tempStore();
+  const { id } = store.create({
+    title: 'Connected',
+    elements: [
+      { id: 'a', type: 'rect', x: 0, y: 0, w: 100, h: 60, groupId: 'g1' },
+      { id: 'b', type: 'rect', x: 200, y: 0, w: 100, h: 60, groupId: 'g1', locked: true },
+      { id: 'arr', type: 'arrow', points: [[100, 30], [200, 30]], startBinding: { elementId: 'a' }, endBinding: { elementId: 'b' } },
+    ],
+  });
+  let draft = store.draft(id);
+  assert.strictEqual(draft.elements.find((e) => e.id === 'b').locked, true);
+  assert.strictEqual(draft.elements.find((e) => e.id === 'a').groupId, 'g1');
+
+  // Moving box b automatically updates bound arrow's end point
+  store.applyDraftOps(id, [{ op: 'move', id: 'b', dx: 0, dy: 100 }]);
+  draft = store.draft(id);
+  const arrow = draft.elements.find((e) => e.id === 'arr');
+  assert.ok(arrow.points[1][1] > 90, `Expected arrow end y > 90, got ${arrow.points[1][1]}`);
+
+  // Deleting box b clears endBinding without deleting the arrow
+  store.applyDraftOps(id, [{ op: 'delete', id: 'b' }]);
+  draft = store.draft(id);
+  assert.strictEqual(draft.elements.find((e) => e.id === 'arr').endBinding, undefined);
+
+  // Image asset storage, data URI resolution, PNG render and duplication
+  const tinyPng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+  const { assetId } = store.saveAsset(id, { dataUrl: `data:image/png;base64,${tinyPng.toString('base64')}` });
+  store.applyDraftOps(id, [{ op: 'add', element: { id: 'img1', type: 'image', assetId, x: 10, y: 10, w: 100, h: 80 } }]);
+  const d = store.draft(id);
+  const rendered = sketchPng(d.elements, [], d.layers, (a) => store.resolveAssetDataUri(id, a));
+  assert.strictEqual(rendered.subarray(1, 4).toString(), 'PNG');
+
+  const dup = store.duplicate(id);
+  assert.strictEqual(store.readAsset(dup.id, assetId).mimeType, 'image/png');
+});
